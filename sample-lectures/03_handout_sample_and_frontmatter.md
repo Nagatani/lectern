@@ -7,6 +7,7 @@ author: 情報科学科 担当教員
 date: 2026-11-27
 theme: handout
 toc: true
+code_copy: true
 lang: ja
 ---
 
@@ -24,6 +25,7 @@ author: 情報科学科 担当教員
 date: 2026-11-27
 theme: handout
 toc: true
+code_copy: true
 lang: ja
 ---
 ````
@@ -39,14 +41,16 @@ lang: ja
 | `author` | 任意 | なし | 担当教員名・著者名 |
 | `date` | 任意 | なし | 講義日・作成日（例：`2026-11-27`） |
 | `theme` | 任意 | `handout` | 適用テーマ ID（`handout` / `default` / `academic` / `chalkboard` / `midnight` または `themes/*.css` のファイル名） |
-| `toc` | 任意 | `false` | ドキュメント HTML 出力時に右上の折りたたみ式「目次（`☰ 目次`）」を付けるか（`true` / `false`） |
+| `toc` | 任意 | `true` | ドキュメント HTML 出力時に右上の折りたたみ式「目次（`☰ 目次`）」を付けるか（`true` / `false`） |
+| `code_copy` | 任意 | `true` | コードブロックヘッダー右端にコピーボタンを表示するか（`true` / `false`、別名：`code-copy`, `copy_code`） |
 | `lang` | 任意 | `ja` | 出力 HTML の `<html lang="...">` 属性。英語資料では `en` を指定します（別名：`language`） |
 
 > [!TIP]
 > ツールバーのテーマ選択ドロップダウンからテーマを切り替えると、Frontmatter 内の `theme:` 行も自動的に同期更新されます。
 
 > [!NOTE]
-> `toc: true` を設定すると、ドキュメント HTML 出力時に選択中テーマの配色・フォントに調和した自動目次（`M` キーで開閉）が有効になります。印刷（PDF）時は自動で非表示になります。
+> `toc` は既定で `true`（ON）です。ドキュメント HTML 出力時に選択中テーマの配色・フォントに調和した自動目次（`M` キーで開閉）が有効になり、不要な資料では `toc: false` で無効化できます。印刷（PDF）時は自動で非表示になります。
+> また `code_copy` も既定で `true`（ON）になっており、コードブロックのコピーを禁止したい資料では `code_copy: false` を指定するとコピーボタンを非表示にできます。
 
 ---
 
