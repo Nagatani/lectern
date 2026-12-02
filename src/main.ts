@@ -1572,6 +1572,31 @@ function insertSnippetAtCursor(snippetKey: string): void {
 function bindEvents(): void {
   setupDialogFallbacks();
 
+  elPreviewContent.addEventListener("click", (event) => {
+    const targetEl = event.target instanceof Element ? event.target : null;
+    const btn = targetEl?.closest<HTMLButtonElement>('button.code-copy-btn[command="--copy"]');
+    if (!btn) return;
+    const targetId = btn.getAttribute("commandfor");
+    const pre = targetId ? document.getElementById(targetId) : null;
+    if (!pre) return;
+    const text = (pre.innerText || pre.textContent || "").replace(/\n$/, "");
+    if (!text) return;
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.setAttribute("data-copied", "");
+        btn.textContent = "✓ コピー済";
+        setStatus("コードブロックをクリップボードにコピーしました");
+        window.setTimeout(() => {
+          btn.removeAttribute("data-copied");
+          btn.textContent = "コピー";
+        }, 1800);
+      } catch (err) {
+        setStatus(`コードコピー失敗: ${String(err)}`);
+      }
+    })();
+  });
+
   // Editor typing & scroll sync
   elEditor.addEventListener("input", () => {
     markDirty(true);

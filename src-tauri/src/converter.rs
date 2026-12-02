@@ -159,6 +159,7 @@ pub fn compile_lecture_markdown_with_options(
     };
 
     let mut final_html = String::new();
+    let mut code_block_counter: usize = 0;
 
     if mode == "slide" {
         let footer_label = match (meta.course.is_empty(), meta.title.is_empty()) {
@@ -183,7 +184,13 @@ pub fn compile_lecture_markdown_with_options(
         for (body_idx, slide_md) in body_slides.iter().enumerate() {
             let idx = body_idx + offset;
             let (clean_slide_md, speaker_note) = extract_speaker_notes(slide_md);
-            let slide_inner = render_markdown_chunk(&clean_slide_md, &ss, theme, base_dir);
+            let slide_inner = render_markdown_chunk(
+                &clean_slide_md,
+                &ss,
+                theme,
+                base_dir,
+                &mut code_block_counter,
+            );
 
             let note_attr = if speaker_note.is_empty() {
                 String::new()
@@ -206,7 +213,13 @@ pub fn compile_lecture_markdown_with_options(
     } else {
         // Document (A4 Handout) Mode
         final_html.push_str(&title_header_html);
-        let doc_inner = render_markdown_chunk(&preprocessed, &ss, theme, base_dir);
+        let doc_inner = render_markdown_chunk(
+            &preprocessed,
+            &ss,
+            theme,
+            base_dir,
+            &mut code_block_counter,
+        );
         final_html.push_str(&doc_inner);
     }
 
@@ -1080,6 +1093,7 @@ fn render_markdown_chunk(
     ss: &SyntaxSet,
     theme: &syntect::highlighting::Theme,
     base_dir: Option<&Path>,
+    code_block_counter: &mut usize,
 ) -> String {
     let preprocessed = preprocess_cjk_emphasis(markdown);
 
@@ -1157,9 +1171,15 @@ fn render_markdown_chunk(
                         code_lang.to_uppercase()
                     };
                     let escaped_lang = escape_html(&lang_label);
+                    *code_block_counter += 1;
+                    let code_id = format!("lectern-code-{}", *code_block_counter);
+                    let highlighted_with_id =
+                        highlighted.replacen("<pre", &format!(r#"<pre id="{}""#, code_id), 1);
                     let wrapped = format!(
-                        r#"<figure class="code-block-wrapper" role="figure" aria-label="コードブロック ({})"><figcaption class="code-block-header">{}</figcaption>{}</figure>"#,
-                        escaped_lang, escaped_lang, highlighted
+                        r#"<figure class="code-block-wrapper" role="figure" aria-label="コードブロック ({lang})"><figcaption class="code-block-header"><span class="code-block-lang">{lang}</span><span class="code-copy-wrap"><span class="code-copy-status" role="status"></span><button type="button" class="code-copy-btn" command="--copy" commandfor="{id}" aria-label="{lang} コードをコピー">コピー</button></span></figcaption>{code}</figure>"#,
+                        lang = escaped_lang,
+                        id = code_id,
+                        code = highlighted_with_id
                     );
                     events.push(Event::Html(wrapped.into()));
                 }
@@ -1861,12 +1881,68 @@ pub fn build_standalone_html_with_base_dir(
       break-inside: avoid;
     }}
     .code-block-header {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
       background: #1e293b;
       color: #94a3b8;
       font-size: 11px;
       font-weight: 700;
       padding: 4px 12px;
       text-transform: uppercase;
+    }}
+    .code-block-lang {{
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }}
+    .code-copy-wrap {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      text-transform: none;
+    }}
+    .code-copy-status {{
+      font-size: 11px;
+      font-weight: 600;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+      white-space: nowrap;
+    }}
+    .code-copy-wrap:has(.code-copy-btn[data-copied]) .code-copy-status,
+    .code-copy-wrap:has(.code-copy-btn[data-failed]) .code-copy-status {{
+      opacity: 1;
+    }}
+    .code-copy-btn {{
+      min-inline-size: 24px;
+      min-block-size: 24px;
+      padding: 2px 9px;
+      border-radius: 5px;
+      border: 1px solid currentColor;
+      background: transparent;
+      color: inherit;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.2;
+      cursor: pointer;
+      opacity: 0.82;
+      transition: opacity 0.15s ease, background-color 0.15s ease;
+    }}
+    .code-copy-btn:hover,
+    .code-copy-btn:focus-visible {{
+      opacity: 1;
+      background: rgba(128, 128, 128, 0.18);
+    }}
+    .code-copy-btn[data-copied] {{
+      opacity: 1;
+    }}
+    @media print {{
+      .code-copy-wrap {{
+        display: none !important;
+      }}
     }}
     .code-block-wrapper pre {{
       margin: 0 !important;
@@ -2063,6 +2139,100 @@ pub fn build_standalone_html_with_base_dir(
       {body_content}
     </article>
   </main>{slide_live_region}{doc_toc_markup_and_script}
+  <script>
+    // コードブロックのワンクリックコピー（Invoker Commands + クリックフォールバック + file:// 対応）
+    (function () {{
+      const timers = new WeakMap();
+      let lastAnnouncement = "";
+
+      function legacyCopy(text) {{
+        const prevFocus = document.activeElement;
+        const field = document.createElement("textarea");
+        field.value = text;
+        field.setAttribute("readonly", "");
+        field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+        document.body.appendChild(field);
+        field.select();
+        try {{
+          return document.execCommand("copy");
+        }} catch (_) {{
+          return false;
+        }} finally {{
+          field.remove();
+          if (prevFocus && typeof prevFocus.focus === "function") {{
+            prevFocus.focus({{ preventScroll: true }});
+          }}
+        }}
+      }}
+
+      function reportCopy(button, ok) {{
+        const wrap = button.closest(".code-copy-wrap");
+        const status = wrap ? wrap.querySelector(".code-copy-status") : null;
+        clearTimeout(timers.get(button));
+        button.removeAttribute("data-copied");
+        button.removeAttribute("data-failed");
+        let msg = ok ? "コピーしました" : "コピー失敗";
+        if (msg === lastAnnouncement) msg += "\u00A0";
+        lastAnnouncement = msg;
+        if (status) status.textContent = "";
+        void button.offsetWidth;
+        button.setAttribute(ok ? "data-copied" : "data-failed", "");
+        button.textContent = ok ? "✓ コピー済" : "失敗";
+        requestAnimationFrame(function () {{
+          if (status) status.textContent = msg;
+        }});
+        timers.set(
+          button,
+          setTimeout(function () {{
+            button.removeAttribute("data-copied");
+            button.removeAttribute("data-failed");
+            button.textContent = "コピー";
+            if (status) status.textContent = "";
+          }}, 2000)
+        );
+      }}
+
+      async function copyTarget(button, target) {{
+        const text = (target.innerText || target.textContent || "").replace(/\n$/, "");
+        if (!text) return;
+        try {{
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {{
+            await navigator.clipboard.writeText(text);
+          }} else if (!legacyCopy(text)) {{
+            throw new Error("Copy failed");
+          }}
+          reportCopy(button, true);
+        }} catch (_) {{
+          if (legacyCopy(text)) {{
+            reportCopy(button, true);
+          }} else {{
+            reportCopy(button, false);
+          }}
+        }}
+      }}
+
+      if ("CommandEvent" in window) {{
+        document.addEventListener(
+          "command",
+          function (event) {{
+            if (event.command === "--copy" && event.source && event.target) {{
+              void copyTarget(event.source, event.target);
+            }}
+          }},
+          true
+        );
+      }} else {{
+        document.addEventListener("click", function (event) {{
+          if (event.defaultPrevented) return;
+          const btn = event.target && event.target.closest ? event.target.closest('button[command="--copy"]') : null;
+          if (!btn) return;
+          const targetId = btn.getAttribute("commandfor");
+          const target = targetId ? document.getElementById(targetId) : null;
+          if (target) void copyTarget(btn, target);
+        }});
+      }}
+    }})();
+  </script>
   <script>
     // スライドモード時に単体HTMLファイル上でキーボード矢印キー (← / →) でスライド送りできるオフラインスクリプト
     (function () {{
@@ -4099,7 +4269,11 @@ graph LR
         assert!(doc_html.contains(r#"<th scope="col">値</th>"#));
         assert!(doc_html.contains(r#"aria-label="タスクの完了状態""#));
         assert!(doc_html.contains(r#"<figure class="code-block-wrapper" role="figure" aria-label="コードブロック (RUST)">"#));
-        assert!(doc_html.contains(r#"<figcaption class="code-block-header">RUST</figcaption>"#));
+        assert!(doc_html.contains(r#"<span class="code-block-lang">RUST</span>"#));
+        assert!(doc_html.contains(r#"class="code-copy-btn" command="--copy" commandfor="lectern-code-1""#));
+        assert!(doc_html.contains(r#"<pre id="lectern-code-1""#));
+        assert!(doc_html.contains("navigator.clipboard.writeText"));
+        assert!(doc_html.contains("document.execCommand"));
         assert!(doc_html.contains(r#"<figure class="mermaid-container" role="figure" aria-label="処理フロー図""#));
         assert!(doc_html.contains(r#"aria-label="目次リンク""#));
         assert!(doc_html.contains("prefers-reduced-motion: reduce"));
