@@ -67,6 +67,47 @@ impl Default for FrontMatter {
     }
 }
 
+/// 見出しの比較用に、空白・区切り記号・Markdown の強調記号を取り除く
+fn normalize_title_for_compare(text: &str) -> String {
+    const IGNORED: &str = ":：・･-‐–—―|｜/／,，、.。「」『』()（）[]［］【】*_`~";
+    text.chars()
+        .filter(|c| !c.is_whitespace() && !IGNORED.contains(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// 本文の最初のブロックが、フロントマターの `title` と同じ内容の H1 ならその行を取り除く。
+/// 比較では空白・区切り記号（`：` `・` `-` など）の違いを無視する
+fn strip_duplicate_title_heading(body: &str, title: &str) -> String {
+    let wanted = normalize_title_for_compare(title);
+    if wanted.is_empty() {
+        return body.to_string();
+    }
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            offset += line.len();
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix('#') else {
+            break;
+        };
+        if !rest.starts_with([' ', '\t']) {
+            break; // "##" 以下の見出しや "#tag" は対象外
+        }
+        let heading = rest.trim().trim_end_matches('#').trim();
+        if normalize_title_for_compare(heading) == wanted {
+            let mut out = String::with_capacity(body.len());
+            out.push_str(&body[..offset]);
+            out.push_str(&body[offset + line.len()..]);
+            return out;
+        }
+        break;
+    }
+    body.to_string()
+}
+
 /// `mode:` の値を "document" / "slide" に正規化する（不明な値は None）
 fn normalize_frontmatter_mode(val: &str) -> Option<String> {
     match val.trim().to_ascii_lowercase().as_str() {
@@ -227,6 +268,13 @@ pub fn compile_lecture_markdown_with_image_mode(
 ) -> CompileResult {
     let start = Instant::now();
     let (meta, body_md) = parse_frontmatter(markdown);
+    // ドキュメント形式では見出しブロックにタイトルを表示するので、本文先頭の同じ H1 は省く
+    // （スライド形式では、見出しだけのスライドが空になりスライド番号がずれるため省かない）
+    let body_md = if mode == "slide" {
+        body_md
+    } else {
+        strip_duplicate_title_heading(&body_md, &meta.title)
+    };
     let preprocessed = preprocess_pagebreaks(&preprocess_callouts(&body_md));
 
     let raw_slides = split_slides(&preprocessed);
@@ -2440,6 +2488,34 @@ title: 発表者ビューテスト
                 .mode
                 .as_deref(),
             Some("slide")
+        );
+    }
+
+    #[test]
+    fn test_duplicate_title_heading_is_omitted_in_document_mode() {
+        let body = "\n# 第1回：分割統治法と漸化式の解析\n\n本文\n";
+        assert_eq!(
+            strip_duplicate_title_heading(body, "第1回 分割統治法と漸化式の解析"),
+            "\n\n本文\n"
+        );
+        // 内容が違う / H2 / 本文の途中の H1 は残す
+        assert_eq!(strip_duplicate_title_heading(body, "第2回 別の話"), body);
+        let h2 = "## 第1回 分割統治法\n";
+        assert_eq!(strip_duplicate_title_heading(h2, "第1回 分割統治法"), h2);
+        let later = "前置き\n\n# 第1回 分割統治法\n";
+        assert_eq!(
+            strip_duplicate_title_heading(later, "第1回 分割統治法"),
+            later
+        );
+        assert_eq!(strip_duplicate_title_heading(body, ""), body);
+
+        let md = "---\ntitle: Intro to *Rust*\n---\n# Intro to Rust\n\nText\n";
+        let doc = compile_lecture_markdown(md, "document").html;
+        assert_eq!(doc.matches("Intro to").count(), 1, "{doc}");
+        let slide = compile_lecture_markdown(md, "slide").html;
+        assert!(
+            slide.matches("Intro to").count() >= 2,
+            "slides keep the heading"
         );
     }
 }
