@@ -5,12 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- MANDATORY: Declare support for both light and dark themes -->
     <meta name="color-scheme" content="light dark" />
-    <script>
-      try {
-        document.querySelector('meta[name="color-scheme"]').content =
-          localStorage.getItem("color-scheme") ?? "light dark";
-      } catch (_) {}
-    </script>
+    <script src="/color-scheme-init.js"></script>
     <title>Lectern — 講義資料作成・変換ツール</title>
     <link rel="stylesheet" href="/src/styles.css" />
     <style id="preview-theme-style"></style>

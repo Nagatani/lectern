@@ -42,6 +42,7 @@ import {
   handleClipboardImagePaste,
   type SettingsController,
 } from "./settings-and-paste";
+import { resolveMathSource, resolveMermaidSource, sanitizePreviewHtml } from "./sanitize";
 import { extractUpdaterNotes } from "./updater-notes";
 import { openUserManualModal } from "./user-manual";
 
@@ -610,7 +611,7 @@ async function handleThemeEditorModalClose(): Promise<void> {
 mermaid.initialize({
   startOnLoad: false,
   theme: "base",
-  securityLevel: "loose",
+  securityLevel: "strict",
   flowchart: {
     htmlLabels: true,
     useMaxWidth: true,
@@ -661,7 +662,7 @@ async function renderMathAndDiagrams(
   // 1. Render Inline Math
   const inlineMaths = container.querySelectorAll<HTMLElement>(".math-inline");
   inlineMaths.forEach((el) => {
-    const tex = el.getAttribute("data-math") ?? el.textContent ?? "";
+    const tex = resolveMathSource(el.getAttribute("data-math"), el.textContent);
     try {
       katex.render(tex, el, { displayMode: false, throwOnError: false });
     } catch (err) {
@@ -672,7 +673,7 @@ async function renderMathAndDiagrams(
   // 2. Render Display Math
   const displayMaths = container.querySelectorAll<HTMLElement>(".math-display");
   displayMaths.forEach((el) => {
-    const tex = el.getAttribute("data-math") ?? el.textContent ?? "";
+    const tex = resolveMathSource(el.getAttribute("data-math"), el.textContent);
     try {
       katex.render(tex, el, { displayMode: true, throwOnError: false });
     } catch (err) {
@@ -686,7 +687,10 @@ async function renderMathAndDiagrams(
     const sandbox = getOrCreateMermaidSandbox();
     for (const block of mermaidBlocks) {
       if (isStale?.()) return;
-      const code = block.getAttribute("data-mermaid");
+      const code = resolveMermaidSource(
+        block.getAttribute("data-mermaid"),
+        block.querySelector("pre.mermaid")?.textContent ?? null
+      );
       if (!code) continue;
       try {
         mermaidCounter += 1;
@@ -907,7 +911,7 @@ async function compileCurrentMarkdown(syncThemeFromFrontmatter = true): Promise<
         }
       }
 
-      elPreviewContent.innerHTML = res.html;
+      elPreviewContent.innerHTML = sanitizePreviewHtml(res.html);
       elCompileTime.textContent = `レンダリング: ${res.elapsed_ms} ms`;
 
       await renderMathAndDiagrams(elPreviewContent, () => gen !== compileGeneration);
@@ -1429,7 +1433,7 @@ async function getRenderedSlideBodyHtml(): Promise<string> {
     baseDir: getCurrentBaseDir(),
   });
   const offscreen = document.createElement("div");
-  offscreen.innerHTML = res.html;
+  offscreen.innerHTML = sanitizePreviewHtml(res.html);
   await renderMathAndDiagrams(offscreen);
   return offscreen.innerHTML;
 }
