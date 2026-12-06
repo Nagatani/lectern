@@ -177,8 +177,10 @@
 
       function parseHashIndex() {
         const m = /^#(\d+)$/.exec(window.location.hash);
-        if (!m) return 0;
-        const n = parseInt(m[1], 10) - 1;
+        // アプリの「スライドショーを開始」は <html data-start-slide="N"> で開始位置を渡す
+        const start = m ? m[1] : document.documentElement.getAttribute("data-start-slide");
+        if (!start || !/^\d+$/.test(start)) return 0;
+        const n = parseInt(start, 10) - 1;
         return Math.max(0, Math.min(slides.length - 1, n));
       }
 

@@ -33,6 +33,7 @@ import {
 import {
   createEditorPreviewSync,
   createOutlineQuickJump,
+  getSlideIndexAtCursor,
   type EditorPreviewSyncController,
   type OutlineQuickJumpController,
 } from "./outline-and-sync";
@@ -1909,6 +1910,35 @@ function setupExportMenu(): void {
   });
 }
 
+/** 現在のスライド（ドキュメント表示中はカーソル位置のスライド）から、既定のブラウザでスライドショーを開始する */
+async function startSlideshowFlow(): Promise<void> {
+  if (state.isDirty && state.currentFilePath) {
+    await saveCurrentFile();
+  }
+  await flushPendingCompile();
+  const startIndex =
+    state.mode === "slide"
+      ? state.currentSlideIndex
+      : getSlideIndexAtCursor(elEditor.value, elEditor.selectionStart ?? 0);
+  setStatus("スライドショーを準備しています...");
+  try {
+    const renderedBodyHtml = await getRenderedBodyHtml("slide");
+    await invoke<string>("start_slideshow", {
+      sourcePath: state.currentFilePath || null,
+      workspacePath: state.workspacePath,
+      markdown: elEditor.value,
+      renderedBodyHtml,
+      themeId: state.currentThemeId,
+      customCss: state.inlineCustomCss || null,
+      startSlide: startIndex + 1,
+    });
+    setStatus(`スライド ${startIndex + 1} からスライドショーをブラウザで開きました（F キーで全画面、P キーで発表者ビュー）`);
+  } catch (err) {
+    setStatus(`スライドショーを開始できませんでした: ${String(err)}`);
+    showActionToast("スライドショーを開始できませんでした", String(err), { variant: "error" });
+  }
+}
+
 /** 現在のファイルを前回と同じ形式・出力先・モードで出力する（初回は出力メニューを開く） */
 function reexportCurrentFile(): void {
   const previous = state.currentFilePath ? exportHistory.get(state.currentFilePath) : null;
@@ -2789,6 +2819,9 @@ async function setupNativeMenuListener(): Promise<void> {
         case "file:reexport":
           reexportCurrentFile();
           break;
+        case "view:start-slideshow":
+          void startSlideshowFlow();
+          break;
         case "file:export-html":
           void runExport("html");
           break;
@@ -3165,6 +3198,7 @@ async function initApp(): Promise<void> {
   );
   setupPaneLayoutAndResizers();
   setupExportMenu();
+  document.getElementById("btn-start-slideshow")?.addEventListener("click", () => void startSlideshowFlow());
   elMissingImagesIndicator?.addEventListener("click", () => showMissingImagesToast("見つからない画像"));
   void setupNativeMenuListener();
   void setupUnsavedCloseGuard();

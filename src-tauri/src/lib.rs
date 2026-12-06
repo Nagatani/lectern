@@ -14,6 +14,7 @@ use fs_ops::{
 use pdf::render_html_to_pdf;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -130,7 +131,10 @@ fn open_exported_file(path: String) -> Result<(), String> {
     if !target.is_file() {
         return Err(format!("ファイルが見つかりません: {}", path));
     }
+    open_with_default_app(target)
+}
 
+fn open_with_default_app(target: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = Command::new("open");
@@ -748,6 +752,66 @@ async fn export_lecture_slideshow_html(
     }))
 }
 
+/// 現在の Markdown をスライドショー HTML として一時フォルダに書き出し、既定のブラウザで開く。
+/// `start_slide` は 1 始まりのスライド番号（発表を始める位置）
+#[tauri::command]
+fn start_slideshow(
+    source_path: Option<String>,
+    workspace_path: String,
+    markdown: String,
+    rendered_body_html: Option<String>,
+    theme_id: Option<String>,
+    custom_css: Option<String>,
+    start_slide: Option<u32>,
+) -> Result<String, String> {
+    let (default_dir, file_name) =
+        default_export_dir_and_filename(source_path.as_deref(), &workspace_path, "html");
+    let base_dir = source_path
+        .as_deref()
+        .and_then(|p| Path::new(p).parent())
+        .map(Path::to_path_buf)
+        .unwrap_or(default_dir);
+
+    let (resolved_id, resolved_css, _) = resolve_export_theme(
+        &markdown,
+        "slide",
+        &workspace_path,
+        theme_id.as_deref(),
+        custom_css.as_deref(),
+    );
+    let html = build_slideshow_html_with_base_dir(
+        &markdown,
+        rendered_body_html.as_deref(),
+        Some(&resolved_id),
+        Some(&resolved_css),
+        Some(&base_dir),
+    );
+    let html = with_start_slide(&html, start_slide.unwrap_or(1).max(1));
+
+    let dir = std::env::temp_dir().join("lectern-slideshow");
+    fs::create_dir_all(&dir).map_err(|e| format!("一時フォルダを作成できません: {}", e))?;
+    let out = dir.join(file_name.replace(".html", "-slideshow.html"));
+    write_file_utf8(&out, &html)?;
+    open_with_default_app(&out)?;
+    Ok(out.to_string_lossy().to_string())
+}
+
+/// `<html ...>` に開始スライド番号 `data-start-slide` を付ける
+fn with_start_slide(html: &str, slide: u32) -> String {
+    match html.find("<html") {
+        Some(idx) => {
+            let insert_at = idx + "<html".len();
+            format!(
+                "{} data-start-slide=\"{}\"{}",
+                &html[..insert_at],
+                slide,
+                &html[insert_at..]
+            )
+        }
+        None => html.to_string(),
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri コマンドの引数はフロントエンドから個別に渡される
 async fn export_lecture_pdf(
@@ -991,6 +1055,9 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let mode_doc = MenuItemBuilder::with_id("view:mode-document", "ドキュメント形式 (A4縦)")
         .accelerator("CmdOrCtrl+1")
         .build(app)?;
+    let start_show = MenuItemBuilder::with_id("view:start-slideshow", "スライドショーを開始")
+        .accelerator("CmdOrCtrl+Shift+Enter")
+        .build(app)?;
     let mode_slide = MenuItemBuilder::with_id("view:mode-slide", "スライド形式 (16:9)")
         .accelerator("CmdOrCtrl+2")
         .build(app)?;
@@ -1017,6 +1084,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let view_submenu = SubmenuBuilder::new(app, "表示")
         .item(&mode_doc)
         .item(&mode_slide)
+        .item(&start_show)
         .separator()
         .item(&toggle_sidebar)
         .item(&toggle_preview)
@@ -1153,6 +1221,7 @@ pub fn run() {
             inspect_dropped_path,
             reveal_in_file_explorer,
             open_exported_file,
+            start_slideshow,
             pick_markdown_save_path,
             open_in_terminal,
             pick_workspace_folder,
@@ -1183,6 +1252,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_slide_is_passed_on_the_html_element() {
+        assert_eq!(
+            with_start_slide("<!DOCTYPE html>\n<html lang=\"ja\"><body></body></html>", 3),
+            "<!DOCTYPE html>\n<html data-start-slide=\"3\" lang=\"ja\"><body></body></html>"
+        );
+        assert_eq!(with_start_slide("<p>no root</p>", 2), "<p>no root</p>");
+    }
 
     #[test]
     fn reexport_paths_must_match_format_and_existing_folder() {
