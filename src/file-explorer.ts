@@ -1241,10 +1241,13 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
         appendHighlightedText(nameSpan, entry.name, queryTrimmed);
         row.appendChild(nameSpan);
 
-        const badge = document.createElement("span");
-        badge.className = `fe-badge ${entry.can_open ? "badge-openable" : "badge-unopenable"}`;
-        badge.textContent = getFileBadgeText(entry);
-        row.appendChild(badge);
+        // 開ける Markdown はアイコンで判別できるので、バッジは開けない形式（PDF など）にだけ付ける
+        if (!entry.can_open) {
+          const badge = document.createElement("span");
+          badge.className = "fe-badge badge-unopenable";
+          badge.textContent = getFileBadgeText(entry);
+          row.appendChild(badge);
+        }
 
         const actions = document.createElement("div");
         actions.className = "fe-row-actions";

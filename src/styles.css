@@ -534,6 +534,13 @@ body.is-resizing * {
   gap: 8px;
 }
 
+.sidebar-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sidebar-actions,
 .pane-header-right {
   display: inline-flex;
