@@ -325,50 +325,124 @@ fn parse_frontmatter(input: &str) -> (FrontMatter, String) {
     let mut meta = FrontMatter::default();
     let normalized = input.replace("\r\n", "\n");
 
-    if !normalized.starts_with("---\n") {
+    let Some((yaml_block, remainder)) = split_frontmatter(&normalized) else {
         return (meta, normalized);
-    }
+    };
 
-    if let Some(end_idx) = normalized[4..].find("\n---\n") {
-        let yaml_block = &normalized[4..4 + end_idx];
-        for line in yaml_block.lines() {
-            if let Some((k, v)) = line.split_once(':') {
-                let key = k.trim().to_lowercase();
-                let val = v.trim().trim_matches(['"', '\'']).to_string();
-                match key.as_str() {
-                    "course" | "lecture" | "subject" => meta.course = val,
-                    "title" => meta.title = val,
-                    "subtitle" => meta.subtitle = val,
-                    "description" | "summary" | "abstract" => meta.description = val,
-                    "author" => meta.author = val,
-                    "date" => meta.date = val,
-                    "lang" | "language" => {
-                        let clean: String = val
-                            .chars()
-                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                            .collect();
-                        if !clean.is_empty() {
-                            meta.lang = clean;
-                        }
-                    }
-                    "toc" => {
-                        meta.toc = parse_frontmatter_bool(&val, true);
-                    }
-                    "code_copy" | "code-copy" | "copy_code" | "copy-code" | "codecopy" => {
-                        meta.code_copy = parse_frontmatter_bool(&val, true);
-                    }
-                    "theme" if !val.is_empty() => {
-                        meta.theme = Some(val);
-                    }
-                    _ => {}
+    for (key, val) in frontmatter_entries(yaml_block) {
+        let key = key.to_lowercase();
+        match key.as_str() {
+            "course" | "lecture" | "subject" => meta.course = val,
+            "title" => meta.title = val,
+            "subtitle" => meta.subtitle = val,
+            "description" | "summary" | "abstract" => meta.description = val,
+            "author" => meta.author = val,
+            "date" => meta.date = val,
+            "lang" | "language" => {
+                let clean: String = val
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect();
+                if !clean.is_empty() {
+                    meta.lang = clean;
                 }
             }
+            "toc" => {
+                meta.toc = parse_frontmatter_bool(&val, true);
+            }
+            "code_copy" | "code-copy" | "copy_code" | "copy-code" | "codecopy" => {
+                meta.code_copy = parse_frontmatter_bool(&val, true);
+            }
+            "theme" if !val.is_empty() => {
+                meta.theme = Some(val);
+            }
+            _ => {}
         }
-        let remainder = &normalized[4 + end_idx + 5..];
-        return (meta, remainder.to_string());
     }
+    (meta, remainder.to_string())
+}
 
-    (meta, normalized)
+/// 先頭の `---` 〜 `---` を (YAML 部分, 本文) に分ける。
+/// 閉じの `---` がファイル末尾（後ろに改行なし）でも、中身が空 (`---\n---`) でも認識する
+fn split_frontmatter(normalized: &str) -> Option<(&str, &str)> {
+    let after_open = normalized.strip_prefix("---\n")?;
+    if let Some(rest) = after_open.strip_prefix("---\n") {
+        return Some(("", rest));
+    }
+    if after_open == "---" {
+        return Some(("", ""));
+    }
+    if let Some(end_idx) = after_open.find("\n---\n") {
+        return Some((&after_open[..end_idx], &after_open[end_idx + 5..]));
+    }
+    after_open.strip_suffix("\n---").map(|yaml| (yaml, ""))
+}
+
+/// フロントマターの `key: value` を順に取り出す（値の前後の引用符は除去）。
+/// YAML のブロックスカラーにも対応: `key: |`（改行を保持）/ `key: >`（改行を空白に畳む）の後に
+/// インデントされた行が続く形式。インデントされた継続行・コメント行・空行は単独のキーとして扱わない
+fn frontmatter_entries(yaml_block: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = yaml_block.lines().collect();
+    let mut entries = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
+        if line.starts_with([' ', '\t']) || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_string();
+        let raw = v.trim();
+
+        let block_style = match raw {
+            "|" | "|-" | "|+" => Some('|'),
+            ">" | ">-" | ">+" => Some('>'),
+            _ => None,
+        };
+        let value = if let Some(style) = block_style {
+            let mut block_lines = Vec::new();
+            while i < lines.len()
+                && (lines[i].starts_with([' ', '\t']) || lines[i].trim().is_empty())
+            {
+                block_lines.push(lines[i].trim());
+                i += 1;
+            }
+            while block_lines.last().is_some_and(|l| l.is_empty()) {
+                block_lines.pop();
+            }
+            if style == '|' {
+                block_lines.join("\n")
+            } else {
+                fold_block_lines(&block_lines)
+            }
+        } else {
+            raw.trim_matches(['"', '\'']).to_string()
+        };
+        entries.push((key, value));
+    }
+    entries
+}
+
+/// `>` 形式: 連続する行は空白で連結し、空行は段落区切り（改行）として残す
+fn fold_block_lines(lines: &[&str]) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for line in lines {
+        if line.is_empty() {
+            out.push('\n');
+            pending_space = false;
+        } else {
+            if pending_space {
+                out.push(' ');
+            }
+            out.push_str(line);
+            pending_space = true;
+        }
+    }
+    out
 }
 
 /// CommonMark 準拠のコードフェンス追跡ヘルパー（4連バッククォートやチルダによるネストに対応）
@@ -2289,5 +2363,37 @@ title: 発表者ビューテスト
             assert!(init > hud, "render script must come after the HUD");
         }
         assert!(html.trim_end().ends_with("</html>"));
+    }
+
+    #[test]
+    fn test_frontmatter_eof_close_and_block_scalars() {
+        // 閉じの --- がファイル末尾（改行なし）
+        let (meta, body) = parse_frontmatter("---\ntitle: 末尾\ntheme: academic\n---");
+        assert_eq!(meta.title, "末尾");
+        assert_eq!(meta.theme.as_deref(), Some("academic"));
+        assert_eq!(body, "");
+
+        // 空のフロントマター
+        let (meta, body) = parse_frontmatter("---\n---\n# 本文\n");
+        assert!(meta.title.is_empty());
+        assert_eq!(body, "# 本文\n");
+
+        // ブロックスカラー（| は改行保持、> は空白で連結）と CRLF
+        let md = "---\r\ntitle: \"引用: あり\"\r\ndescription: |\r\n  1行目\r\n  2行目\r\n\r\nsubtitle: >\r\n  折り畳み\r\n  される\r\n\r\n  段落2\r\n# comment: ignored\r\nauthor: 担当\r\n---\r\n本文\r\n";
+        let (meta, body) = parse_frontmatter(md);
+        assert_eq!(meta.title, "引用: あり");
+        assert_eq!(meta.description, "1行目\n2行目");
+        assert_eq!(meta.subtitle, "折り畳み される\n段落2");
+        assert_eq!(meta.author, "担当");
+        assert_eq!(body, "本文\n");
+
+        // 入れ子のインデント行はトップレベルのキーとして扱わない
+        let (meta, _) = parse_frontmatter("---\nextra:\n  title: nested\ntitle: top\n---\n");
+        assert_eq!(meta.title, "top");
+
+        // 閉じがない場合は全体を本文として扱う（従来どおり）
+        let (meta, body) = parse_frontmatter("---\ntitle: x\n\n# 本文");
+        assert!(meta.title.is_empty());
+        assert!(body.starts_with("---\ntitle: x"));
     }
 }
