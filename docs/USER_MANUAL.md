@@ -542,28 +542,50 @@ Lectern のエディタは、すべての編集操作（置換・行操作・イ
 
 Lectern は GUI だけでなくコマンドラインからも Markdown → HTML / PDF 変換を実行できます。Makefile やシェルスクリプトと組み合わせて、複数回の講義資料を一括ビルドする用途に便利です。
 
+#### 実行ファイルの場所
+
+CLI はアプリ本体の実行ファイルに `--cli` を付けて起動します。
+
+| OS | 実行ファイル（既定のインストール先の例） |
+| --- | --- |
+| macOS | `/Applications/Lectern.app/Contents/MacOS/lectern` |
+| Windows | `lectern.exe`（インストール先フォルダ内） |
+| Linux | `lectern`（AppImage の場合はその AppImage ファイル） |
+
+以下の例では、macOS の場合に次のようなエイリアスを設定したものとして `lectern` と書きます。
+
+```bash
+alias lectern="/Applications/Lectern.app/Contents/MacOS/lectern"
+```
+
+ソースコードから実行する場合は、`src-tauri` フォルダで `lectern` の代わりに `cargo run --` を使います。
+
 #### 基本書式
 
 ```bash
-cargo run -- --cli <入力.md> [--mode document|slide] [--theme <テーマID または .cssパス>] [--output <出力.html|出力.pdf>]
+lectern --cli <入力.md>... [--mode document|slide] [--theme <テーマID または .cssパス>]
+              [--output <出力.html|出力.pdf> | --out-dir <フォルダ>] [--format html|pdf]
 ```
 
 | オプション | 短縮形 | 説明 |
 | --- | --- | --- |
 | `--mode` | `-m` | `document` または `slide`。省略時はフロントマターの `mode:`、それも無ければ `document` |
 | `--theme` | `-t` | 内蔵テーマ ID（`handout`, `academic` 等）、ワークスペースのカスタムテーマ ID、または任意の `.css` ファイルパス。省略時はフロントマターの `theme:` または `handout` を使用 |
-| `--output` | `-o` | 出力ファイルパス。拡張子が `.pdf` の場合は PDF 出力、それ以外は HTML 出力（省略時は入力ファイルと同名の `.html`） |
+| `--output` | `-o` | 出力ファイルパス（入力が 1 つのときのみ）。拡張子が `.pdf` の場合は PDF 出力、それ以外は HTML 出力 |
+| `--out-dir` | — | 出力先フォルダ（省略時は各入力ファイルと同じフォルダ） |
+| `--format` | `-f` | `--output` を指定しないときの出力形式（`html`（既定）または `pdf`） |
+| `--help` | `-h` | オプション一覧を表示 |
+
+入力ファイルを複数指定すると一括変換します。変換に失敗したファイルがあっても残りは続行し、1 件でも失敗すると終了コード `1` を返します（引数の誤りは `2`）。
 
 #### 実行例
 
 ```bash
 # スライド形式・academic テーマで PDF を出力
-cargo run -- --cli sample-lectures/01_intro.md --mode slide --theme academic --output dist/01_intro.pdf
+lectern --cli lectures/01_intro.md --mode slide --theme academic --output dist/01_intro.pdf
 
-# 複数ファイルを一括でドキュメント HTML へ変換（bash / zsh）
-for f in lectures/*.md; do
-  cargo run -- --cli "$f" -m document -t handout -o "out/$(basename "$f" .md).html"
-done
+# フォルダ内の講義資料をまとめて PDF に変換して dist/ へ出力
+lectern --cli lectures/*.md --format pdf --out-dir dist
 ```
 
 ### 6.5 アクセシビリティ対応（スクリーンリーダー・キーボード操作）と Markdown の書き方

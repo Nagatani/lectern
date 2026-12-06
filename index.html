@@ -355,8 +355,9 @@ $$</code></pre>
           </div>
           <div class="help-card">
             <h3>6. CLI (コマンドライン) からの一括変換</h3>
-            <p>GUIだけでなくターミナルからもテーマ指定付きでHTML/PDF変換が可能です：</p>
-            <pre><code>cargo run -- --cli sample.md --mode slide --theme academic --output slide.pdf</code></pre>
+            <p>アプリ本体の実行ファイルに <code>--cli</code> を付けると、ターミナルから HTML / PDF に変換できます（複数ファイルの一括変換にも対応。詳細はユーザーマニュアル 6.4）。macOS の例：</p>
+            <pre><code>/Applications/Lectern.app/Contents/MacOS/lectern \
+  --cli week*.md --format pdf --out-dir dist</code></pre>
           </div>
         </div>
         <div class="dialog-actions">
