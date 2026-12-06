@@ -2,6 +2,7 @@ pub mod converter;
 pub mod fs_ops;
 pub mod pdf;
 pub mod search;
+mod slide_layout;
 pub mod themes;
 
 use converter::{

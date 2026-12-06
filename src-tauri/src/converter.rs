@@ -9,6 +9,10 @@ use syntect::highlighting::ThemeSet;
 use syntect::html::highlighted_html_for_string;
 use syntect::parsing::SyntaxSet;
 
+use crate::slide_layout::{
+    background_section_attrs, column_template, extract_background, extract_directives,
+    render_background, rewrite_image_keywords, split_columns, DirectiveState, SlideDirectives,
+};
 use crate::themes::{code_theme_for_theme, code_theme_from_css, CodeTheme};
 
 /// ビルド時に `.woff2` フォントまで Base64 インライン化された完全自己完結の KaTeX CSS
@@ -312,55 +316,88 @@ pub fn compile_lecture_markdown_with_image_mode(
             (true, false) => meta.title.clone(),
             (true, true) => "Lectern".to_string(),
         };
-        let escaped_footer_label = escape_html(&footer_label);
+
+        // フロントマターの Marp 互換グローバル指定（class / paginate / backgroundColor / color / footer）
+        let mut directive_state = DirectiveState::from_frontmatter(&frontmatter_entries(
+            split_frontmatter(&markdown.replace("\r\n", "\n"))
+                .map(|(yaml, _)| yaml)
+                .unwrap_or(""),
+        ));
 
         if has_title_slide {
-            final_html.push_str(&format!(
-                r#"<section class="lecture-slide lecture-title-slide" data-slide-index="0" aria-roledescription="スライド" aria-label="スライド 1 / {}">{}<footer class="slide-footer"><span>{}</span><span>1 / {}</span></footer></section>"#,
-                slide_count,
-                title_header_html,
-                escaped_footer_label,
-                slide_count
-            ));
+            final_html.push_str(&slide_section_html(&SlideSection {
+                idx: 0,
+                total: slide_count,
+                extra_classes: &["lecture-title-slide".to_string()],
+                directives: &directive_state.current(),
+                bg_style: None,
+                speaker_note: "",
+                inner: &title_header_html,
+                background_html: "",
+                default_footer: &footer_label,
+            }));
         }
 
         let offset = if has_title_slide { 1 } else { 0 };
         for (body_idx, slide_md) in body_slides.iter().enumerate() {
             let idx = body_idx + offset;
             let (clean_slide_md, speaker_note) = extract_speaker_notes(slide_md);
-            let slide_inner = render_markdown_chunk(
-                &clean_slide_md,
-                ss,
-                theme,
-                base_dir,
-                &mut code_block_counter,
-                meta.code_copy,
-                image_mode,
-            );
+            let (clean_slide_md, directives) =
+                extract_directives(&clean_slide_md, &mut directive_state);
+            let (clean_slide_md, background) = extract_background(&clean_slide_md);
 
-            let note_attr = if speaker_note.is_empty() {
-                String::new()
-            } else {
-                format!(r#" data-speaker-note="{}""#, escape_html(&speaker_note))
+            let mut render = |md: &str| {
+                render_markdown_chunk(
+                    &rewrite_image_keywords(md, true),
+                    ss,
+                    theme,
+                    base_dir,
+                    &mut code_block_counter,
+                    meta.code_copy,
+                    image_mode,
+                )
+            };
+            let slide_inner = match split_columns(&clean_slide_md) {
+                Some((header_md, columns)) => {
+                    let mut html = render(&header_md);
+                    html.push_str(&format!(
+                        r#"<div class="slide-columns" style="grid-template-columns:{}">"#,
+                        column_template(columns.len(), &directives.columns)
+                    ));
+                    for column_md in &columns {
+                        html.push_str(r#"<div class="slide-column">"#);
+                        html.push_str(&render(column_md));
+                        html.push_str("</div>");
+                    }
+                    html.push_str("</div>");
+                    html
+                }
+                None => render(&clean_slide_md),
             };
 
-            final_html.push_str(&format!(
-                r#"<section class="lecture-slide" data-slide-index="{}" aria-roledescription="スライド" aria-label="スライド {} / {}"{}>{}<footer class="slide-footer"><span>{}</span><span>{} / {}</span></footer></section>"#,
+            let (bg_classes, bg_style) = background_section_attrs(&background);
+            let background_html = if background.is_empty() {
+                String::new()
+            } else {
+                render_background(&background)
+            };
+            final_html.push_str(&slide_section_html(&SlideSection {
                 idx,
-                idx + 1,
-                slide_count,
-                note_attr,
-                slide_inner,
-                escaped_footer_label,
-                idx + 1,
-                slide_count
-            ));
+                total: slide_count,
+                extra_classes: &bg_classes,
+                directives: &directives,
+                bg_style: bg_style.as_deref(),
+                speaker_note: &speaker_note,
+                inner: &slide_inner,
+                background_html: &background_html,
+                default_footer: &footer_label,
+            }));
         }
     } else {
         // Document (A4 Handout) Mode
         final_html.push_str(&title_header_html);
         let doc_inner = render_markdown_chunk(
-            &preprocessed,
+            &rewrite_image_keywords(&preprocessed, false),
             ss,
             theme,
             base_dir,
@@ -393,6 +430,66 @@ pub fn compile_lecture_markdown_with_image_mode(
         missing_images,
         elapsed_ms,
     }
+}
+
+/// `<section class="lecture-slide">` 1 枚分の組み立てに使う値
+struct SlideSection<'a> {
+    idx: usize,
+    total: usize,
+    extra_classes: &'a [String],
+    directives: &'a SlideDirectives,
+    bg_style: Option<&'a str>,
+    speaker_note: &'a str,
+    inner: &'a str,
+    background_html: &'a str,
+    default_footer: &'a str,
+}
+
+fn slide_section_html(s: &SlideSection) -> String {
+    let d = s.directives;
+    let mut classes = vec!["lecture-slide".to_string()];
+    classes.extend(s.extra_classes.iter().cloned());
+    classes.extend(d.classes.iter().cloned());
+
+    let mut attrs = String::new();
+    if let Some(layout) = &d.layout {
+        attrs.push_str(&format!(r#" data-layout="{}""#, escape_html(layout)));
+    }
+    let mut style = String::new();
+    if let Some(bg) = &d.background_color {
+        style.push_str(&format!("background-color:{bg} !important;"));
+    }
+    if let Some(color) = &d.color {
+        style.push_str(&format!("color:{color} !important;"));
+    }
+    if let Some(bg_style) = s.bg_style {
+        style.push_str(bg_style);
+    }
+    if !style.is_empty() {
+        attrs.push_str(&format!(r#" style="{}""#, escape_html(&style)));
+    }
+    if !s.speaker_note.is_empty() {
+        attrs.push_str(&format!(r#" data-speaker-note="{}""#, escape_html(s.speaker_note)));
+    }
+
+    let footer_label = d.footer.as_deref().unwrap_or(s.default_footer);
+    let page = if d.paginate {
+        format!("{} / {}", s.idx + 1, s.total)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<section class="{classes}" data-slide-index="{idx}" aria-roledescription="スライド" aria-label="スライド {num} / {total}"{attrs}>{inner}<footer class="slide-footer"><span>{footer}</span><span>{page}</span></footer>{bg}</section>"#,
+        classes = escape_html(&classes.join(" ")),
+        idx = s.idx,
+        num = s.idx + 1,
+        total = s.total,
+        attrs = attrs,
+        inner = s.inner,
+        footer = escape_html(footer_label),
+        page = page,
+        bg = s.background_html,
+    )
 }
 
 /// 先頭の YAML フロントマター (`--- ... ---`) を抽出する
@@ -525,17 +622,17 @@ fn fold_block_lines(lines: &[&str]) -> String {
 
 /// CommonMark 準拠のコードフェンス追跡ヘルパー（4連バッククォートやチルダによるネストに対応）
 #[derive(Default)]
-struct FenceTracker {
+pub(crate) struct FenceTracker {
     active: Option<(char, usize)>,
 }
 
 impl FenceTracker {
-    fn is_in_fence(&self) -> bool {
+    pub(crate) fn is_in_fence(&self) -> bool {
         self.active.is_some()
     }
 
     /// 1行を処理し、その行がコードフェンスの内側（開始・終了行を含む）であれば true を返す
-    fn process_line(&mut self, line: &str) -> bool {
+    pub(crate) fn process_line(&mut self, line: &str) -> bool {
         let trimmed = line.trim_start();
         if let Some((f_char, f_len)) = self.active {
             let count = trimmed.chars().take_while(|&c| c == f_char).count();
@@ -1793,7 +1890,11 @@ fn build_standalone_html_parts(
     };
 
     let page_css = if mode == "slide" {
-        include_str!("../assets/export/page-slide.css")
+        concat!(
+            include_str!("../assets/export/page-slide.css"),
+            "\n",
+            include_str!("../assets/export/slide-layouts.css")
+        )
     } else {
         include_str!("../assets/export/page-document.css")
     };
@@ -2603,5 +2704,26 @@ title: 発表者ビューテスト
         let res = compile_lecture_markdown(md, "document");
         assert!(res.missing_images.is_empty());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn slide_layout_directives_backgrounds_and_columns_reach_the_html() {
+        let md = "---\ntitle: T\npaginate: false\n---\n<!-- layout: cover -->\n<!-- _class: lead -->\n# 扉\n---\n![bg left:30%](https://example.com/a.png)\n# 分割\n---\n<!-- columns: 1:2 -->\n# 比較\nL\n<!-- column -->\nR\n";
+        let html = compile_lecture_markdown(md, "slide").html;
+        assert!(html.contains(r#"class="lecture-slide lead" data-slide-index="1""#));
+        assert!(html.contains(r#"data-layout="cover""#));
+        assert!(!html.contains("layout: cover"), "ディレクティブのコメントは出力しない");
+        assert!(html.contains(r#"class="lecture-slide has-bg bg-split bg-split-left""#));
+        assert!(html.contains("--bg-split:30%;"));
+        assert!(html.contains(r#"<img class="slide-bg-img" src="https://example.com/a.png""#));
+        assert!(html.contains(r#"grid-template-columns:minmax(0, 1fr) minmax(0, 2fr)"#));
+        assert!(html.contains(r#"<div class="slide-column"><p>R</p>"#));
+        assert!(!html.contains(" / 4</span>"), "フロントマターの paginate: false でページ番号を隠す");
+
+        // ドキュメント形式ではレイアウト指定を無視し、bg 画像は通常の画像として出す
+        let doc = compile_lecture_markdown(md, "document").html;
+        assert!(!doc.contains("data-layout"));
+        assert!(!doc.contains("slide-columns"));
+        assert!(doc.contains(r#"<img src="https://example.com/a.png" alt="">"#));
     }
 }

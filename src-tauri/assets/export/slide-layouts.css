@@ -1,0 +1,145 @@
+/*
+ * スライドのレイアウト指定（Marp 準拠 + Lectern 方言）
+ * アプリのプレビューと HTML / PDF / スライドショー出力の両方で読み込む共通 CSS。
+ * テーマは色と書体を受け持ち、配置はここで決める。
+ * テーマ側の `.lecture-render-root .lecture-slide.lecture-slide ...` より詳細度を上げるため、セレクタには
+ * `.lecture-render-root` と属性・クラスを重ねている。
+ */
+
+/* ---- 中央寄せ系レイアウト（cover / section / center / quote / fact、Marp の lead クラス） ---- */
+.lecture-render-root .lecture-slide.lecture-slide:is([data-layout="cover"], [data-layout="section"], [data-layout="center"], [data-layout="quote"], [data-layout="fact"], .lead) > :first-child {
+  margin-top: auto;
+}
+.lecture-render-root .lecture-slide.lecture-slide:is([data-layout="cover"], [data-layout="center"], [data-layout="quote"], [data-layout="fact"], .lead) {
+  text-align: center;
+}
+.lecture-render-root .lecture-slide.lecture-slide:is([data-layout="cover"], [data-layout="center"], [data-layout="quote"], [data-layout="fact"], .lead) :is(ul, ol) {
+  display: inline-block;
+  text-align: left;
+}
+
+/* cover: 途中に置く表紙・扉 */
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="cover"] h1 {
+  font-size: 2.5rem;
+  line-height: 1.25;
+  margin-bottom: 0.8rem;
+  border-bottom: none !important;
+}
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="cover"] h2 {
+  font-size: 1.35rem;
+  font-weight: 500;
+  opacity: 0.8;
+  border-bottom: none !important;
+}
+
+/* section: 章の区切り */
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="section"] h1 {
+  font-size: 2.3rem;
+  line-height: 1.25;
+  padding-left: 0.6em;
+  border-left: 0.22em solid currentColor;
+  border-bottom: none !important;
+}
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="section"] h2 {
+  font-size: 1.2rem;
+  font-weight: 500;
+  opacity: 0.75;
+  padding-left: 1em;
+  border-bottom: none !important;
+}
+
+/* quote: 引用を大きく */
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="quote"] blockquote {
+  font-size: 1.55rem;
+  line-height: 1.6;
+  max-width: 85%;
+  margin-left: auto;
+  margin-right: auto;
+  text-align: left;
+}
+
+/* fact: 大きな数字やキーワードを 1 つ */
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="fact"] h1 {
+  font-size: 4.2rem;
+  line-height: 1.1;
+  margin-bottom: 0.4rem;
+  border-bottom: none !important;
+}
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="fact"] p {
+  font-size: 1.15rem;
+  opacity: 0.85;
+}
+
+/* ---- カラム分割（<!-- column -->） ---- */
+.lecture-render-root .lecture-slide.lecture-slide .slide-columns {
+  display: grid;
+  gap: 24px;
+  align-items: start;
+  margin: 8px 0;
+  min-height: 0;
+}
+.lecture-render-root .lecture-slide.lecture-slide .slide-column {
+  min-width: 0;
+}
+.lecture-render-root .lecture-slide.lecture-slide .slide-column > :first-child {
+  margin-top: 0;
+}
+
+/* ---- 背景画像（![bg ...]） ---- */
+.lecture-render-root .lecture-slide.lecture-slide.has-bg {
+  position: relative;
+}
+.lecture-render-root .lecture-slide.lecture-slide.has-bg > :not(.slide-bg) {
+  position: relative;
+  z-index: 1;
+}
+.lecture-render-root .lecture-slide.lecture-slide .slide-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  overflow: hidden;
+  pointer-events: none;
+}
+.lecture-render-root .lecture-slide.lecture-slide .slide-bg-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.lecture-render-root .lecture-slide.lecture-slide .slide-bg img.slide-bg-img {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  display: block;
+}
+
+/* 左右分割（![bg left:40%] / ![bg right]）: 画像の反対側に本文を寄せる */
+.lecture-render-root .lecture-slide.lecture-slide.bg-split-left .slide-bg {
+  right: auto;
+  width: var(--bg-split, 50%);
+}
+.lecture-render-root .lecture-slide.lecture-slide.bg-split-right .slide-bg {
+  left: auto;
+  width: var(--bg-split, 50%);
+}
+.lecture-render-root .lecture-slide.lecture-slide.bg-split-left {
+  padding-left: calc(var(--bg-split, 50%) + 36px) !important;
+}
+.lecture-render-root .lecture-slide.lecture-slide.bg-split-right {
+  padding-right: calc(var(--bg-split, 50%) + 36px) !important;
+}
+
+@media print {
+  .lecture-render-root .lecture-slide.lecture-slide .slide-bg img.slide-bg-img {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

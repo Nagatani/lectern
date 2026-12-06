@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
+import "../src-tauri/assets/export/slide-layouts.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
 import { createLineGutter } from "./line-gutter";
 import { type BatchExportController, type BatchKind, type BatchSourceFile, setupBatchExport } from "./batch-export";
