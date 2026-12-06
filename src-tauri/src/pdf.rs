@@ -1,10 +1,53 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// ヘッドレスブラウザによる PDF 印刷の上限時間。
+/// プロファイルのロックやクラッシュレポーターなどでブラウザが応答しなくなっても、出力処理が戻ってこなくならないようにする
+const PDF_RENDER_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 子プロセスを起動し、`timeout` 以内に終わらなければ強制終了してエラーを返す。
+/// stderr はパイプが詰まってデッドロックしないよう別スレッドで読み続ける
+fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<(ExitStatus, String), String> {
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ブラウザ印刷エンジンの起動に失敗しました: {}", e))?;
+
+    let stderr_reader = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).to_string()
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "PDF生成が {} 秒以内に完了しなかったため中断しました（ブラウザが応答していない可能性があります）",
+                    timeout.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("PDF生成プロセスの監視に失敗しました: {}", e)),
+        }
+    };
+
+    let stderr = stderr_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    Ok((status, stderr))
+}
 
 /// RAII ガード: スコープを抜ける際に一時ファイルを必ず削除する
 struct TempFileGuard(PathBuf);
@@ -155,12 +198,9 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("ブラウザ印刷エンジンの起動に失敗しました: {}", e))?;
+    let (status, stderr_str) = run_with_timeout(&mut cmd, PDF_RENDER_TIMEOUT)?;
 
-    if !output.status.success() {
-        let stderr_str = String::from_utf8_lossy(&output.stderr);
+    if !status.success() {
         let stderr_trimmed = stderr_str.trim();
         let detail = if stderr_trimmed.is_empty() {
             String::new()
@@ -170,7 +210,7 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
         };
         return Err(format!(
             "PDF生成プロセスがエラーコードで終了しました: {:?}{}",
-            output.status.code(),
+            status.code(),
             detail
         ));
     }
@@ -203,6 +243,25 @@ mod tests {
             url,
             "file:///C:/Users/First%20Last/AppData/Local/Temp/lectern%20%231.html"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_kills_hung_processes_and_returns_output() {
+        let mut slow = Command::new("sleep");
+        slow.arg("10").stdout(Stdio::null()).stderr(Stdio::piped());
+        let started = Instant::now();
+        let err = run_with_timeout(&mut slow, Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("中断"), "{}", err);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let mut ok = Command::new("sh");
+        ok.args(["-c", "echo oops >&2; exit 3"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let (status, stderr) = run_with_timeout(&mut ok, Duration::from_secs(5)).unwrap();
+        assert_eq!(status.code(), Some(3));
+        assert_eq!(stderr.trim(), "oops");
     }
 
     #[test]
