@@ -6,6 +6,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
+import { createLineGutter } from "./line-gutter";
 import { type BatchExportController, type BatchKind, type BatchSourceFile, setupBatchExport } from "./batch-export";
 import {
   buildHandoutBody,
@@ -657,22 +658,15 @@ function updateCursorPosIndicator(): void {
   elEditorCursorPos.textContent = `行 ${line}, 列 ${col}`;
 }
 
-let renderedLineNumberCount = -1;
+// 折り返し表示でも本文の各行と位置がそろうよう、行番号ごとに折り返し後の高さを与える
+const lineGutter = createLineGutter(elEditor, elLineNumbers);
 
 function updateLineNumbersAndStats(): void {
   const text = elEditor.value;
   const lines = text.split("\n").length;
   const chars = text.length;
 
-  // Rebuilding the gutter is O(lines); only do it when the line count actually changes
-  if (lines !== renderedLineNumberCount) {
-    const nums: string[] = [];
-    for (let i = 1; i <= lines; i++) {
-      nums.push(String(i));
-    }
-    elLineNumbers.textContent = nums.join("\n");
-    renderedLineNumberCount = lines;
-  }
+  lineGutter.update();
   elEditorStats.textContent = `${lines} 行 · ${chars} 文字`;
   elEditorHighlight.innerHTML = highlightLectureMarkdown(text);
   elEditorHighlight.scrollTop = elEditor.scrollTop;
@@ -3483,6 +3477,8 @@ async function installPendingUpdate(): Promise<void> {
 async function initApp(): Promise<void> {
   settingsController = createSettingsController({
     onChange: (settings) => {
+      // フォント・サイズ・行間・折り返しの変更で各行の高さが変わる
+      lineGutter.update();
       editorPreviewSync?.setEnabled(settings.syncScroll);
       updateScrollSyncToggleUI(settings.syncScroll);
       if (settings.autoSave && state.isDirty && state.currentFilePath) {

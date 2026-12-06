@@ -2513,3 +2513,8 @@ dialog:modal.handout-dialog {
   background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 2px, #64748b 2px, #64748b 3px, transparent 3px, transparent 5px);
   opacity: 0.5;
 }
+
+/* 行番号：各行の高さは折り返しに合わせて line-gutter.ts が指定する */
+.line-numbers .line-number {
+  overflow: hidden;
+}
