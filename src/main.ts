@@ -7,6 +7,12 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
 import {
+  createWorkspaceSearch,
+  offsetForLineColumn,
+  type WorkspaceSearchController,
+  type WorkspaceSearchResponse,
+} from "./workspace-search";
+import {
   deleteSelectedLines,
   duplicateSelectedLines,
   type FindReplaceController,
@@ -15,6 +21,7 @@ import {
   indentOrOutdentSelection,
   jumpToLine,
   moveSelectedLines,
+  scrollEditorToOffset,
   setupFindReplaceBar,
   wrapSelectionWithPair,
 } from "./editor-features";
@@ -201,6 +208,7 @@ const btnUpdaterInstall = document.getElementById("btn-updater-install") as HTML
 const btnUpdaterClose = document.getElementById("btn-updater-close") as HTMLButtonElement;
 
 let findReplaceController: FindReplaceController | null = null;
+let workspaceSearch: WorkspaceSearchController | null = null;
 let fileExplorer: FileExplorerController | null = null;
 let editorTabBar: EditorTabBarController | null = null;
 let settingsController: SettingsController | null = null;
@@ -1034,6 +1042,7 @@ async function writeFileTracked(
     invoke<number | null>("save_markdown_file", { filePath, content, expectedMtimeMs });
   try {
     fileMtimes.record(filePath, await save(fileMtimes.get(filePath)));
+    workspaceSearch?.refresh();
     return true;
   } catch (err) {
     if (!isSaveConflictError(err)) throw err;
@@ -1042,6 +1051,7 @@ async function writeFileTracked(
       return false;
     }
     fileMtimes.record(filePath, await save(null));
+    workspaceSearch?.refresh();
     return true;
   }
 }
@@ -1705,6 +1715,69 @@ function getFullyRenderedPreviewHtml(): string {
   clone.querySelectorAll("img.preview-missing-image").forEach((img) => img.classList.remove("preview-missing-image"));
   clone.querySelectorAll(".lecture-slide").forEach((s) => s.classList.remove("hidden-slide"));
   return clone.innerHTML;
+}
+
+// ============================================================================
+// Workspace search (search only)
+// ============================================================================
+
+function setupWorkspaceSearch(): void {
+  const root = document.getElementById("workspace-search");
+  const input = document.getElementById("ws-search-input") as HTMLInputElement | null;
+  const caseButton = document.getElementById("btn-ws-search-case") as HTMLButtonElement | null;
+  const regexButton = document.getElementById("btn-ws-search-regex") as HTMLButtonElement | null;
+  const summary = document.getElementById("ws-search-summary");
+  const results = document.getElementById("ws-search-results");
+  if (!root || !input || !caseButton || !regexButton || !summary || !results) return;
+  const fileTree = document.getElementById("file-tree");
+  const sidebarTitle = document.querySelector<HTMLElement>("#pane-sidebar .sidebar-title");
+
+  workspaceSearch = createWorkspaceSearch({
+    root,
+    input,
+    caseButton,
+    regexButton,
+    summary,
+    results,
+    search: async (q) => {
+      if (!state.workspacePath) return null;
+      return invoke<WorkspaceSearchResponse>("search_workspace", {
+        workspacePath: state.workspacePath,
+        query: q.query,
+        caseSensitive: q.caseSensitive,
+        useRegex: q.useRegex,
+      });
+    },
+    openHit: async (file, hit) => {
+      const name = file.rel_path.split("/").pop() || file.rel_path;
+      await openFile(file.path, name);
+      if (normalizeTabPath(state.currentFilePath) !== normalizeTabPath(file.path)) return;
+      const start = offsetForLineColumn(elEditor.value, hit.line, hit.column);
+      const end = Math.min(elEditor.value.length, start + hit.length);
+      elEditor.focus({ preventScroll: true });
+      elEditor.setSelectionRange(start, end);
+      scrollEditorToOffset(elEditor, start);
+      updateCursorPosIndicator();
+      if (state.isDirty) {
+        setStatus("未保存の変更があるファイルです。検索結果は保存済みの内容に基づいています");
+      }
+    },
+    onVisibilityChange: (visible) => {
+      if (fileTree) fileTree.hidden = visible;
+      // ファイル名の絞り込み欄は検索中は紛らわしいので隠す
+      document.querySelectorAll<HTMLElement>("#pane-sidebar .fe-toolbar").forEach((el) => (el.hidden = visible));
+      if (sidebarTitle) sidebarTitle.textContent = visible ? "検索" : "ファイル";
+      if (!visible) elEditor.focus({ preventScroll: true });
+    },
+  });
+  document.getElementById("btn-ws-search-close")?.addEventListener("click", () => workspaceSearch?.close());
+}
+
+/** サイドバーに横断検索を開く（選択中の 1 行のテキストがあれば検索語にする） */
+function openWorkspaceSearch(): void {
+  if (!layoutState.sidebarVisible) toggleSidebarVisibility(true);
+  const selected = elEditor.value.slice(elEditor.selectionStart, elEditor.selectionEnd);
+  workspaceSearch?.open(selected);
 }
 
 // ============================================================================
@@ -2846,6 +2919,9 @@ async function setupNativeMenuListener(): Promise<void> {
         case "edit:goto-line":
           void gotoLineFlow();
           break;
+        case "edit:find-in-folder":
+          openWorkspaceSearch();
+          break;
         case "edit:open-outline":
           outlineQuickJump?.open();
           break;
@@ -3198,6 +3274,7 @@ async function initApp(): Promise<void> {
   );
   setupPaneLayoutAndResizers();
   setupExportMenu();
+  setupWorkspaceSearch();
   document.getElementById("btn-start-slideshow")?.addEventListener("click", () => void startSlideshowFlow());
   elMissingImagesIndicator?.addEventListener("click", () => showMissingImagesToast("見つからない画像"));
   void setupNativeMenuListener();

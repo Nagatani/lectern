@@ -137,6 +137,24 @@
           </div>
           <div id="workspace-path-label" class="workspace-path" title="現在のワークスペース（クリックでFinder / エクスプローラー表示）"></div>
           <ul id="file-tree" class="file-tree" role="tree" aria-label="講義資料ファイルツリー"></ul>
+          <search id="workspace-search" class="workspace-search" aria-label="フォルダ内を検索" hidden>
+            <div class="ws-search-row">
+              <label for="ws-search-input" class="visually-hidden">フォルダ内を検索</label>
+              <input
+                type="search"
+                id="ws-search-input"
+                class="find-input ws-search-input"
+                placeholder="フォルダ内を検索"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button type="button" id="btn-ws-search-case" class="btn btn-icon btn-sm find-opt-btn" aria-pressed="false" title="大文字・小文字を区別">Aa</button>
+              <button type="button" id="btn-ws-search-regex" class="btn btn-icon btn-sm find-opt-btn" aria-pressed="false" title="正規表現を使用">.*</button>
+              <button type="button" id="btn-ws-search-close" class="btn btn-icon btn-sm" aria-label="検索を閉じてファイル一覧に戻る" title="ファイル一覧に戻る (Esc)">✕</button>
+            </div>
+            <div id="ws-search-summary" class="ws-search-summary" role="status" aria-live="polite"></div>
+            <ul id="ws-search-results" class="ws-search-results" role="tree" aria-label="検索結果"></ul>
+          </search>
         </aside>
 
         <!-- Left Resizer -->

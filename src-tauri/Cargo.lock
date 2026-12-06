@@ -2234,6 +2234,7 @@ dependencies = [
  "chrono",
  "clap",
  "pulldown-cmark",
+ "regex",
  "rfd",
  "serde",
  "serde_json",

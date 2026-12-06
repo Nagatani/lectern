@@ -2170,3 +2170,139 @@ dialog::backdrop {
   color: #dc2626;
   font-weight: 600;
 }
+
+/* Workspace search (sidebar) */
+.workspace-search {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.workspace-search[hidden] {
+  display: none;
+}
+
+.ws-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 4px;
+}
+
+.ws-search-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-search-input[aria-invalid="true"] {
+  border-color: #dc2626;
+}
+
+.ws-search-summary {
+  padding: 2px 12px 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.ws-search-results,
+.ws-hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ws-search-results {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 6px 8px;
+}
+
+.ws-file-header,
+.ws-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.ws-file-header {
+  padding: 4px 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ws-file-header::before {
+  content: "▾";
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.ws-file[aria-expanded="false"] > .ws-file-header::before {
+  content: "▸";
+}
+
+.ws-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-file-count {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  color: var(--text-muted);
+  background-color: var(--bg-elevated);
+}
+
+.ws-hit {
+  padding: 3px 6px 3px 20px;
+  font-size: 12px;
+}
+
+.ws-file-header:hover,
+.ws-hit:hover {
+  background-color: var(--bg-hover, rgba(127, 127, 127, 0.12));
+}
+
+.ws-hit.is-current {
+  background-color: rgba(37, 99, 235, 0.14);
+}
+
+.ws-hit-line {
+  flex-shrink: 0;
+  min-width: 2.5em;
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ws-hit-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-hit-preview mark {
+  border-radius: 2px;
+  color: inherit;
+  background-color: rgba(250, 204, 21, 0.45);
+}
+
+.fe-toolbar[hidden] {
+  display: none;
+}

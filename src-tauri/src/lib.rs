@@ -1,6 +1,7 @@
 pub mod converter;
 pub mod fs_ops;
 pub mod pdf;
+pub mod search;
 pub mod themes;
 
 use converter::{
@@ -752,6 +753,26 @@ async fn export_lecture_slideshow_html(
     }))
 }
 
+/// フォルダ内の Markdown ファイルを横断検索する（ファイルは書き換えない）
+#[tauri::command]
+async fn search_workspace(
+    workspace_path: String,
+    query: String,
+    case_sensitive: bool,
+    use_regex: bool,
+) -> Result<search::SearchResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        search::search_workspace(
+            Path::new(&workspace_path),
+            &query,
+            case_sensitive,
+            use_regex,
+        )
+    })
+    .await
+    .map_err(|e| format!("検索に失敗しました: {}", e))?
+}
+
 /// 現在の Markdown をスライドショー HTML として一時フォルダに書き出し、既定のブラウザで開く。
 /// `start_slide` は 1 始まりのスライド番号（発表を始める位置）
 #[tauri::command]
@@ -987,6 +1008,9 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let find_item = MenuItemBuilder::with_id("edit:find", "検索...")
         .accelerator("CmdOrCtrl+F")
         .build(app)?;
+    let find_in_folder = MenuItemBuilder::with_id("edit:find-in-folder", "フォルダ内を検索...")
+        .accelerator("CmdOrCtrl+Shift+F")
+        .build(app)?;
     let replace_item = MenuItemBuilder::with_id("edit:replace", "置換...")
         .accelerator("CmdOrCtrl+H")
         .build(app)?;
@@ -1013,6 +1037,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         .separator()
         .item(&find_item)
         .item(&replace_item)
+        .item(&find_in_folder)
         .item(&goto_line)
         .item(&open_outline)
         .separator()
@@ -1222,6 +1247,7 @@ pub fn run() {
             reveal_in_file_explorer,
             open_exported_file,
             start_slideshow,
+            search_workspace,
             pick_markdown_save_path,
             open_in_terminal,
             pick_workspace_folder,
