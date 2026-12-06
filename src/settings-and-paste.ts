@@ -21,6 +21,49 @@ export interface EditorSettings {
   autoSaveDelayMs: number;
   /** Synchronize editor & preview scrolling (default true) */
   syncScroll: boolean;
+  /** Editor font preset (default "mono") */
+  fontFamily: EditorFontPreset;
+}
+
+/** Editor font presets. The same stack is applied to the textarea, its highlight layer and the gutter. */
+export const EDITOR_FONT_STACKS = {
+  mono: 'ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
+  "jp-mono":
+    '"BIZ UDGothic", "Osaka-Mono", "Noto Sans Mono CJK JP", "MS Gothic", ui-monospace, monospace',
+  sans: '-apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Segoe UI", sans-serif',
+} as const;
+export type EditorFontPreset = keyof typeof EDITOR_FONT_STACKS;
+
+function isFontPreset(v: unknown): v is EditorFontPreset {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(EDITOR_FONT_STACKS, v);
+}
+
+// ----------------------------------------------------------------------------
+// App color scheme (light / dark / follow the OS)
+// Stored under "color-scheme" so public/color-scheme-init.js can apply it before first paint.
+// ----------------------------------------------------------------------------
+
+export type ColorSchemePreference = "system" | "light" | "dark";
+const COLOR_SCHEME_STORAGE_KEY = "color-scheme";
+
+export function getColorSchemePreference(): ColorSchemePreference {
+  try {
+    const v = localStorage.getItem(COLOR_SCHEME_STORAGE_KEY);
+    return v === "light" || v === "dark" ? v : "system";
+  } catch {
+    return "system";
+  }
+}
+
+export function setColorSchemePreference(pref: ColorSchemePreference): void {
+  try {
+    if (pref === "system") localStorage.removeItem(COLOR_SCHEME_STORAGE_KEY);
+    else localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, pref);
+  } catch {
+    // ignore storage errors; the choice still applies to this session
+  }
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  if (meta) meta.content = pref === "system" ? "light dark" : pref;
 }
 
 export const DEFAULT_EDITOR_SETTINGS: Readonly<EditorSettings> = Object.freeze({
@@ -31,6 +74,7 @@ export const DEFAULT_EDITOR_SETTINGS: Readonly<EditorSettings> = Object.freeze({
   autoSave: false,
   autoSaveDelayMs: 1500,
   syncScroll: true,
+  fontFamily: "mono",
 });
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number, step?: number): number {
@@ -62,6 +106,7 @@ export function sanitizeEditorSettings(raw: unknown): EditorSettings {
     ),
     syncScroll:
       typeof obj.syncScroll === "boolean" ? obj.syncScroll : DEFAULT_EDITOR_SETTINGS.syncScroll,
+    fontFamily: isFontPreset(obj.fontFamily) ? obj.fontFamily : DEFAULT_EDITOR_SETTINGS.fontFamily,
   };
 }
 
@@ -167,8 +212,36 @@ function buildSettingsDialogElement(): HTMLDialogElement {
       </header>
 
       <div class="settings-modal-body">
+        <section class="settings-section" aria-label="外観">
+          <h3 class="settings-section-title">外観</h3>
+
+          <div class="settings-row">
+            <div class="settings-label-group">
+              <span id="setting-color-scheme-label" class="settings-label">カラーモード</span>
+              <span class="settings-hint">アプリ画面の配色（資料のテーマとは別です）</span>
+            </div>
+            <div class="settings-segmented" role="group" aria-labelledby="setting-color-scheme-label">
+              <button type="button" class="settings-seg-btn" data-color-scheme="system" aria-pressed="true">自動</button>
+              <button type="button" class="settings-seg-btn" data-color-scheme="light" aria-pressed="false">ライト</button>
+              <button type="button" class="settings-seg-btn" data-color-scheme="dark" aria-pressed="false">ダーク</button>
+            </div>
+          </div>
+        </section>
+
         <section class="settings-section" aria-label="エディタ表示">
           <h3 class="settings-section-title">エディタ表示</h3>
+
+          <div class="settings-row">
+            <div class="settings-label-group">
+              <label for="setting-font-family" class="settings-label">フォント</label>
+              <span class="settings-hint">エディタの書体</span>
+            </div>
+            <select id="setting-font-family" class="settings-select">
+              <option value="mono">等幅（標準）</option>
+              <option value="jp-mono">等幅（日本語向け）</option>
+              <option value="sans">ゴシック（プロポーショナル）</option>
+            </select>
+          </div>
 
           <div class="settings-row-stack">
             <div class="settings-range-header">
@@ -293,6 +366,8 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
   const selectAutoSaveDelay = dialog.querySelector<HTMLSelectElement>("#setting-autosave-delay")!;
   const inputSyncScroll = dialog.querySelector<HTMLInputElement>("#setting-sync-scroll")!;
   const btnReset = dialog.querySelector<HTMLButtonElement>("#btn-settings-reset")!;
+  const selectFontFamily = dialog.querySelector<HTMLSelectElement>("#setting-font-family")!;
+  const schemeButtons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("[data-color-scheme]"));
   const closeButtons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("[data-settings-close]"));
 
   function resolveEditorStage(): HTMLElement | null {
@@ -304,6 +379,7 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
     rootEl.style.setProperty("--editor-font-size", `${clean.fontSizePx}px`);
     rootEl.style.setProperty("--editor-line-height", String(clean.lineHeight));
     rootEl.style.setProperty("--editor-tab-size", String(clean.tabSize));
+    rootEl.style.setProperty("--editor-font-family", EDITOR_FONT_STACKS[clean.fontFamily]);
 
     const stage = resolveEditorStage();
     if (stage) {
@@ -351,6 +427,12 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
     rowAutoSaveDelay.classList.toggle("is-disabled", !current.autoSave);
 
     inputSyncScroll.checked = current.syncScroll;
+    selectFontFamily.value = current.fontFamily;
+
+    const scheme = getColorSchemePreference();
+    for (const btn of schemeButtons) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.colorScheme === scheme));
+    }
   }
 
   function commit(next: EditorSettings, notify = true): EditorSettings {
@@ -397,6 +479,21 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
   inputSyncScroll.addEventListener("change", () => {
     commit({ ...current, syncScroll: inputSyncScroll.checked });
   });
+
+  selectFontFamily.addEventListener("change", () => {
+    const value = selectFontFamily.value;
+    if (isFontPreset(value)) commit({ ...current, fontFamily: value });
+  });
+
+  for (const btn of schemeButtons) {
+    btn.addEventListener("click", () => {
+      const pref = btn.dataset.colorScheme;
+      if (pref === "system" || pref === "light" || pref === "dark") {
+        setColorSchemePreference(pref);
+        syncControlsFromState();
+      }
+    });
+  }
 
   btnReset.addEventListener("click", () => {
     commit({ ...DEFAULT_EDITOR_SETTINGS });

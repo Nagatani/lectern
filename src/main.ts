@@ -38,6 +38,8 @@ import {
 } from "./outline-and-sync";
 import {
   createSettingsController,
+  getColorSchemePreference,
+  setColorSchemePreference,
   handleClipboardImagePaste,
   type SettingsController,
 } from "./settings-and-paste";
@@ -471,33 +473,13 @@ function showActionToast(title: string, message: string, opts: ActionToastOption
 }
 
 function toggleColorScheme(): void {
-  const meta = document.querySelector('meta[name="color-scheme"]') as HTMLMetaElement | null;
-  if (!meta) return;
-
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const systemScheme = systemDark ? "dark" : "light";
-
-  let stored: string | null = null;
-  try {
-    stored = localStorage.getItem("color-scheme");
-  } catch (_) {}
-
-  const currentRendered = stored === "dark" || stored === "light" ? stored : systemScheme;
-  const targetScheme = currentRendered === "dark" ? "light" : "dark";
-
-  if (targetScheme !== systemScheme) {
-    try {
-      localStorage.setItem("color-scheme", targetScheme);
-    } catch (_) {}
-    meta.content = targetScheme;
-  } else {
-    try {
-      localStorage.removeItem("color-scheme");
-    } catch (_) {}
-    meta.content = "light dark";
-  }
-
-  setStatus(`アプリUIを ${targetScheme === "dark" ? "ダーク" : "ライト"} モードに切り替えました`);
+  const pref = getColorSchemePreference();
+  const rendered = pref === "system" ? (systemDark ? "dark" : "light") : pref;
+  const target = rendered === "dark" ? "light" : "dark";
+  // OS の設定と同じになる場合は「自動」に戻す
+  setColorSchemePreference(target === (systemDark ? "dark" : "light") ? "system" : target);
+  setStatus(`アプリUIを ${target === "dark" ? "ダーク" : "ライト"} モードに切り替えました`);
 }
 
 // ============================================================================
