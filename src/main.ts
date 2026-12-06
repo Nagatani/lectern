@@ -6,6 +6,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
+import { type BatchExportController, type BatchSourceFile, setupBatchExport } from "./batch-export";
 import {
   createWorkspaceSearch,
   offsetForLineColumn,
@@ -1254,6 +1255,7 @@ function setupFileExplorer(): FileExplorerController {
       await invoke("delete_workspace_entry", { targetPath });
       return true;
     },
+    onBatchExport: (dirPath) => openBatchExport(dirPath),
     onRevealInExplorer: async (targetPath) => {
       await revealInExplorer(targetPath);
     },
@@ -1715,6 +1717,89 @@ function getFullyRenderedPreviewHtml(): string {
   clone.querySelectorAll("img.preview-missing-image").forEach((img) => img.classList.remove("preview-missing-image"));
   clone.querySelectorAll(".lecture-slide").forEach((s) => s.classList.remove("hidden-slide"));
   return clone.innerHTML;
+}
+
+// ============================================================================
+// Batch export (folder)
+// ============================================================================
+
+let batchExport: BatchExportController | null = null;
+
+function dirnameOf(p: string): string {
+  const normalized = p.replace(/\\/g, "/");
+  const i = normalized.lastIndexOf("/");
+  return i > 0 ? p.substring(0, i) : p;
+}
+
+/** 一括出力の 1 ファイル分：保存済みの内容を読み、プレビューと同じ手順でレンダリングして出力する */
+async function exportFileForBatch(
+  file: BatchSourceFile,
+  opts: { kind: ExportKind; outRoot: string | null; sourceRoot: string }
+): Promise<{ outputPath: string; warnings: string[] }> {
+  const markdown = await invoke<string>("read_markdown_file", { filePath: file.path });
+  const mode: ExportMode = opts.kind === "slideshow" ? "slide" : (frontmatterMode(markdown) ?? "document");
+  const compiled = await invoke<CompileResult>("compile_markdown", {
+    markdown,
+    mode,
+    themeId: null,
+    baseDir: dirnameOf(file.path),
+    workspacePath: state.workspacePath || null,
+  });
+  const offscreen = document.createElement("div");
+  offscreen.innerHTML = sanitizePreviewHtml(compiled.html);
+  await renderMathAndDiagrams(offscreen);
+
+  const outputPath = await invoke<string>("prepare_batch_output", {
+    sourcePath: file.path,
+    sourceRoot: opts.sourceRoot,
+    outRoot: opts.outRoot,
+    kind: opts.kind,
+  });
+  const res = await invoke<ExportResult | null>(EXPORT_COMMANDS[opts.kind].command, {
+    sourcePath: file.path,
+    workspacePath: state.workspacePath,
+    markdown,
+    renderedBodyHtml: offscreen.innerHTML,
+    mode,
+    themeId: null,
+    customCss: null,
+    target: { outputPath, suggestedPath: null },
+  });
+  if (!res) throw new Error("出力されませんでした");
+  exportHistory.record(file.path, { kind: opts.kind, outputPath: res.output_path, mode });
+
+  const warnings: string[] = [];
+  const missing = compiled.missing_images ?? [];
+  if (missing.length > 0) {
+    warnings.push(`見つからない画像 ${missing.length} 件（${missing.slice(0, 3).join(", ")}${missing.length > 3 ? " ほか" : ""}）`);
+  }
+  return { outputPath: res.output_path, warnings };
+}
+
+function openBatchExport(dirPath: string): void {
+  if (!batchExport) {
+    const dialog = document.getElementById("modal-batch-export") as HTMLDialogElement | null;
+    if (!dialog) return;
+    batchExport = setupBatchExport(dialog, {
+      listFiles: async (dir, recursive) =>
+        (await invoke<Array<{ path: string; relPath: string }>>("list_markdown_files", { dir, recursive })).map(
+          (f) => ({ path: f.path, relPath: f.relPath })
+        ),
+      pickOutputFolder: async (current) => invoke<string | null>("pick_output_folder", { currentPath: current }),
+      exportOne: exportFileForBatch,
+      hasUnsavedTabs: () => state.isDirty || (editorTabBar?.getTabs().some((t) => t.isDirty) ?? false),
+      openFolder: (dir) => void invoke("reveal_in_file_explorer", { path: dir }),
+      onFinished: ({ ok, failed, kind }) => {
+        updateExportMenuState();
+        setStatus(`一括出力（${exportKindLabel(kind)}）: ${ok} 件成功${failed > 0 ? ` / ${failed} 件失敗` : ""}`);
+      },
+    });
+  }
+  const root = state.workspacePath ? normalizeTabPath(state.workspacePath) : "";
+  const target = normalizeTabPath(dirPath);
+  const folderName = target.split("/").pop() || target;
+  const rel = root && target.startsWith(root + "/") ? target.slice(root.length + 1) : folderName;
+  batchExport.open(dirPath, rel);
 }
 
 // ============================================================================
@@ -2918,6 +3003,9 @@ async function setupNativeMenuListener(): Promise<void> {
           break;
         case "edit:goto-line":
           void gotoLineFlow();
+          break;
+        case "file:batch-export":
+          if (state.workspacePath) openBatchExport(state.workspacePath);
           break;
         case "edit:find-in-folder":
           openWorkspaceSearch();

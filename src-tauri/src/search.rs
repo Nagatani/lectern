@@ -109,6 +109,13 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
+/// フォルダ内の Markdown ファイルをファイル一覧と同じ順で返す（`recursive` ならサブフォルダも。隠しフォルダ等は除外）
+pub fn list_markdown_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    collect_markdown_files(dir, if recursive { 0 } else { MAX_DEPTH }, &mut out);
+    out
+}
+
 fn collect_markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH {
         return;
@@ -135,6 +142,9 @@ fn collect_markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         }
     }
     // ファイル一覧と同じく、各フォルダ直下のファイル → サブフォルダの順
+    if depth >= MAX_DEPTH {
+        return;
+    }
     for sub in subdirs {
         collect_markdown_files(&sub, depth + 1, out);
     }
@@ -270,6 +280,9 @@ mod tests {
         .unwrap();
         fs::write(tmp.join("notes.txt"), "find me").unwrap();
         fs::write(tmp.join(".git").join("c.md"), "find me").unwrap();
+
+        assert_eq!(list_markdown_files(&tmp, false), vec![tmp.join("a.md")]);
+        assert_eq!(list_markdown_files(&tmp, true).len(), 2);
 
         let res = search_workspace(&tmp, "FIND ME", false, false).unwrap();
         let rels: Vec<_> = res.files.iter().map(|f| f.rel_path.as_str()).collect();

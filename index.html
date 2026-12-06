@@ -442,6 +442,47 @@ $$</code></pre>
       </form>
     </dialog>
 
+    <!-- Batch Export Dialog -->
+    <dialog id="modal-batch-export" class="modal-dialog batch-dialog" aria-labelledby="batch-title">
+      <div class="dialog-form">
+        <h2 id="batch-title" class="dialog-title">フォルダを一括出力</h2>
+        <p class="dialog-desc">フォルダ: <strong id="batch-folder" class="batch-folder"></strong></p>
+        <div id="batch-options" class="batch-options">
+          <fieldset class="batch-field">
+            <legend>形式</legend>
+            <label><input type="radio" name="batch-kind" value="html" checked /> HTML</label>
+            <label><input type="radio" name="batch-kind" value="pdf" /> PDF</label>
+            <label><input type="radio" name="batch-kind" value="slideshow" /> スライドショー HTML</label>
+          </fieldset>
+          <label class="batch-check"><input type="checkbox" id="batch-recursive" checked /> サブフォルダも含める</label>
+          <fieldset class="batch-field batch-field-column">
+            <legend>出力先</legend>
+            <label><input type="radio" name="batch-out" id="batch-out-same" value="same" checked /> 各ファイルと同じフォルダ</label>
+            <div class="batch-out-other-row">
+              <label><input type="radio" name="batch-out" id="batch-out-other" value="other" /> 別のフォルダ</label>
+              <button type="button" id="batch-out-pick" class="btn btn-secondary btn-sm" disabled>選択...</button>
+              <span id="batch-out-path" class="batch-out-path"></span>
+            </div>
+          </fieldset>
+          <p class="batch-note">
+            表示形式（ドキュメント / スライド）とテーマは各ファイルのフロントマター（<code>mode:</code> / <code>theme:</code>）に従います。同じ名前の出力ファイルは上書きされます。別のフォルダに出力するときは、サブフォルダの構成をそのまま再現します。
+          </p>
+          <p id="batch-unsaved" class="batch-note batch-unsaved" hidden>未保存のタブがあります。保存済みの内容で出力します。</p>
+          <p id="batch-count" class="batch-count" role="status"></p>
+        </div>
+        <div id="batch-progress" class="batch-progress" hidden>
+          <progress id="batch-progress-bar" value="0" max="1"></progress>
+          <p id="batch-progress-text" class="batch-progress-text" role="status" aria-live="polite"></p>
+          <ul id="batch-results" class="batch-results"></ul>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" id="batch-open-output" class="btn btn-secondary" hidden>出力先を開く</button>
+          <button type="button" id="batch-cancel" class="btn btn-secondary">閉じる</button>
+          <button type="button" id="batch-start" class="btn btn-primary">出力</button>
+        </div>
+      </div>
+    </dialog>
+
     <!-- Save Conflict Dialog (file changed on disk by another application) -->
     <dialog id="modal-external-change" class="modal-dialog">
       <form method="dialog" class="dialog-form">

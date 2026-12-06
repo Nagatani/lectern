@@ -43,6 +43,8 @@ export interface FileExplorerDeps {
   onDeleteEntry: (targetPath: string, displayName: string, isDir: boolean) => Promise<boolean>;
   /** Reveal path in macOS Finder / Windows Explorer / Linux file manager */
   onRevealInExplorer: (targetPath: string) => Promise<void> | void;
+  /** Export every Markdown file in a folder (opens the batch export dialog) */
+  onBatchExport?: (dirPath: string) => void;
 
   /** Optional status/activity log callback */
   onStatus?: (message: string) => void;
@@ -579,6 +581,13 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
         label: "このフォルダをルートとして開く",
         action: () => deps.onOpenWorkspace(entry.path),
       });
+      if (deps.onBatchExport) {
+        items.push({
+          type: "item",
+          label: "このフォルダを一括出力...",
+          action: () => deps.onBatchExport?.(entry.path),
+        });
+      }
       items.push({ type: "separator" });
     } else if (entry.can_open) {
       items.push({
@@ -668,6 +677,16 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
         label: "すべて折りたたむ",
         action: () => collapseAll(),
       },
+      ...(deps.onBatchExport
+        ? [
+            { type: "separator" } as MenuSpec,
+            {
+              type: "item",
+              label: "このフォルダを一括出力...",
+              action: () => deps.onBatchExport?.(root),
+            } as MenuSpec,
+          ]
+        : []),
       { type: "separator" },
       {
         type: "item",

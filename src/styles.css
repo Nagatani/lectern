@@ -2306,3 +2306,130 @@ dialog::backdrop {
 .fe-toolbar[hidden] {
   display: none;
 }
+
+/* Batch export dialog */
+dialog:modal.batch-dialog {
+  max-width: 560px;
+}
+
+.batch-folder {
+  word-break: break-all;
+}
+
+.batch-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 8px 0 4px;
+  font-size: 13px;
+}
+
+.batch-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.batch-field legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.batch-field-column {
+  flex-direction: column;
+}
+
+.batch-field label,
+.batch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.batch-field {
+  min-width: 0; /* fieldset は既定で内容幅より縮まないため */
+}
+
+.batch-out-other-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.batch-out-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.batch-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.batch-unsaved {
+  color: #b45309;
+}
+
+.batch-count {
+  margin: 0;
+  font-weight: 600;
+}
+
+.batch-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.batch-progress[hidden] {
+  display: none;
+}
+
+.batch-progress progress {
+  width: 100%;
+}
+
+.batch-progress-text {
+  margin: 0;
+  font-size: 12px;
+}
+
+.batch-results {
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-size: 12px;
+}
+
+.batch-result {
+  padding: 3px 0;
+  word-break: break-all;
+}
+
+.batch-result.is-error {
+  color: #dc2626;
+}
+
+.batch-result.is-warning {
+  color: #b45309;
+}

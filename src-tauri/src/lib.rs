@@ -552,7 +552,6 @@ fn default_export_dir_and_filename(
     }
 }
 
-/// 出力先の保存ダイアログ。キャンセル時は `None`、選択時は (出力パス, 画像解決の基準ディレクトリ)
 /// 出力先の指定方法
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -751,6 +750,108 @@ async fn export_lecture_slideshow_html(
             bytes as f64 / 1024.0
         ),
     }))
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkdownFileRef {
+    path: String,
+    /// `dir` からの相対パス（区切りは `/`）
+    rel_path: String,
+}
+
+/// 一括出力の対象：フォルダ内の Markdown ファイル（`recursive` ならサブフォルダも）
+#[tauri::command]
+fn list_markdown_files(dir: String, recursive: bool) -> Result<Vec<MarkdownFileRef>, String> {
+    let root = Path::new(&dir);
+    if !root.is_dir() {
+        return Err(format!("フォルダが見つかりません: {}", dir));
+    }
+    Ok(search::list_markdown_files(root, recursive)
+        .into_iter()
+        .map(|p| MarkdownFileRef {
+            rel_path: p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/"),
+            path: p.to_string_lossy().to_string(),
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn pick_output_folder(current_path: Option<String>) -> Option<String> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("出力先のフォルダを選択");
+    if let Some(p) = current_path.filter(|s| !s.trim().is_empty()) {
+        if Path::new(&p).is_dir() {
+            dialog = dialog.set_directory(&p);
+        }
+    }
+    dialog
+        .pick_folder()
+        .await
+        .map(|handle| handle.path().to_string_lossy().to_string())
+}
+
+/// 一括出力での出力ファイルのパス。
+/// `out_root` が無ければ元ファイルと同じフォルダ、あれば `source_root` からの相対フォルダ構成を `out_root` の下に再現する
+fn batch_output_path(
+    source: &Path,
+    source_root: &Path,
+    out_root: Option<&Path>,
+    kind: &str,
+) -> PathBuf {
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "lecture".to_string());
+    let file_name = match kind {
+        "pdf" => format!("{}.pdf", stem),
+        "slideshow" => format!("{}-slideshow.html", stem),
+        _ => format!("{}.html", stem),
+    };
+    let source_dir = source.parent().unwrap_or(source_root);
+    let dir = match out_root {
+        Some(root) => match source_dir.strip_prefix(source_root) {
+            Ok(rel) => root.join(rel),
+            Err(_) => root.to_path_buf(),
+        },
+        None => source_dir.to_path_buf(),
+    };
+    dir.join(file_name)
+}
+
+/// 一括出力の 1 ファイル分の出力パスを決め、必要なら出力先フォルダを作る
+#[tauri::command]
+fn prepare_batch_output(
+    source_path: String,
+    source_root: String,
+    out_root: Option<String>,
+    kind: String,
+) -> Result<String, String> {
+    let out_root = out_root.filter(|s| !s.trim().is_empty());
+    if let Some(root) = out_root.as_deref() {
+        if !Path::new(root).is_absolute() {
+            return Err(format!("出力先のフォルダが正しくありません: {}", root));
+        }
+    }
+    let out = batch_output_path(
+        Path::new(&source_path),
+        Path::new(&source_root),
+        out_root.as_deref().map(Path::new),
+        &kind,
+    );
+    if let Some(parent) = out.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "出力先フォルダを作成できません ({}): {}",
+                parent.display(),
+                e
+            )
+        })?;
+    }
+    Ok(out.to_string_lossy().to_string())
 }
 
 /// フォルダ内の Markdown ファイルを横断検索する（ファイルは書き換えない）
@@ -967,6 +1068,8 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let export_pdf = MenuItemBuilder::with_id("file:export-pdf", "PDF として出力...")
         .accelerator("CmdOrCtrl+P")
         .build(app)?;
+    let batch_export =
+        MenuItemBuilder::with_id("file:batch-export", "フォルダを一括出力...").build(app)?;
     let reveal_explorer = MenuItemBuilder::with_id(
         "file:reveal-explorer",
         "Finder / エクスプローラーでディレクトリを開く",
@@ -992,6 +1095,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         .item(&export_pdf)
         .item(&export_slideshow)
         .item(&reexport)
+        .item(&batch_export)
         .separator()
         .item(&reveal_explorer)
         .item(&open_terminal);
@@ -1248,6 +1352,9 @@ pub fn run() {
             open_exported_file,
             start_slideshow,
             search_workspace,
+            list_markdown_files,
+            pick_output_folder,
+            prepare_batch_output,
             pick_markdown_save_path,
             open_in_terminal,
             pick_workspace_folder,
@@ -1278,6 +1385,29 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_output_paths_mirror_subfolders() {
+        let src_root = Path::new("/w/lectures");
+        let src = Path::new("/w/lectures/week1/intro.md");
+        assert_eq!(
+            batch_output_path(src, src_root, None, "html"),
+            PathBuf::from("/w/lectures/week1/intro.html")
+        );
+        assert_eq!(
+            batch_output_path(src, src_root, Some(Path::new("/out")), "pdf"),
+            PathBuf::from("/out/week1/intro.pdf")
+        );
+        assert_eq!(
+            batch_output_path(
+                Path::new("/w/lectures/a.md"),
+                src_root,
+                Some(Path::new("/out")),
+                "slideshow"
+            ),
+            PathBuf::from("/out/a-slideshow.html")
+        );
+    }
 
     #[test]
     fn start_slide_is_passed_on_the_html_element() {
