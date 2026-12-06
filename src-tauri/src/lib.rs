@@ -114,6 +114,46 @@ fn inspect_dropped_path(path: String) -> Result<DroppedPathInfo, String> {
     }
 }
 
+/// 出力した HTML / PDF を既定のアプリで開く。
+/// 任意のファイル（実行ファイルなど）を開けないよう、拡張子を出力形式に限定する
+#[tauri::command]
+fn open_exported_file(path: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "html" | "htm" | "pdf") {
+        return Err("HTML / PDF ファイル以外は開けません".to_string());
+    }
+    if !target.is_file() {
+        return Err(format!("ファイルが見つかりません: {}", path));
+    }
+
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(target);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("explorer.exe");
+        c.arg(target);
+        c
+    };
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(target);
+        c
+    };
+    cmd.spawn()
+        .map_err(|e| format!("ファイルを開けませんでした: {}", e))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn reveal_in_file_explorer(path: String) -> Result<(), String> {
     let target = Path::new(&path);
@@ -1014,6 +1054,7 @@ pub fn run() {
             get_parent_directory,
             inspect_dropped_path,
             reveal_in_file_explorer,
+            open_exported_file,
             open_in_terminal,
             pick_workspace_folder,
             pick_image_file,

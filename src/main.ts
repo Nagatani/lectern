@@ -293,12 +293,45 @@ function closeToastRegionPopoverIfEmpty(): void {
   }
 }
 
+interface ToastAction {
+  label: string;
+  onClick: () => void;
+  /** クリック後に通知を閉じる（既定 true） */
+  dismiss?: boolean;
+}
+
+interface ActionToastOptions {
+  path?: string;
+  actions?: ToastAction[];
+  /** エラー通知は自動で消さない */
+  variant?: "info" | "error";
+}
+
 function showExportToast(title: string, message: string, outputPath: string): void {
+  showActionToast(title, message, {
+    path: outputPath,
+    actions: [
+      { label: "開く", onClick: () => void openExportedFile(outputPath) },
+      { label: "Finder / エクスプローラーで表示", onClick: () => void revealInExplorer(outputPath) },
+    ],
+  });
+}
+
+async function openExportedFile(path: string): Promise<void> {
+  try {
+    await invoke("open_exported_file", { path });
+  } catch (err) {
+    setStatus(`ファイルを開けませんでした: ${String(err)}`);
+  }
+}
+
+function showActionToast(title: string, message: string, opts: ActionToastOptions = {}): void {
   const priorFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   const toast = document.createElement("div");
-  toast.className = "toast-item";
-  toast.setAttribute("role", "status");
+  const isError = opts.variant === "error";
+  toast.className = isError ? "toast-item is-error" : "toast-item";
+  toast.setAttribute("role", isError ? "alert" : "status");
 
   const header = document.createElement("div");
   header.className = "toast-header";
@@ -325,34 +358,29 @@ function showExportToast(title: string, message: string, outputPath: string): vo
     toast.appendChild(msgEl);
   }
 
-  if (outputPath) {
+  if (opts.path) {
     const pathEl = document.createElement("div");
     pathEl.className = "toast-path";
-    pathEl.textContent = outputPath;
-    pathEl.title = outputPath;
+    pathEl.textContent = opts.path;
+    pathEl.title = opts.path;
     toast.appendChild(pathEl);
+  }
 
+  const actionList = opts.actions ?? [];
+  if (actionList.length > 0) {
     const actions = document.createElement("div");
     actions.className = "toast-actions";
-
-    const btnReveal = document.createElement("button");
-    btnReveal.type = "button";
-    btnReveal.className = "toast-action-btn";
-    btnReveal.textContent = "📂 Finder / エクスプローラーで開く";
-    btnReveal.addEventListener("click", () => {
-      void revealInExplorer(outputPath);
-    });
-
-    const btnTerm = document.createElement("button");
-    btnTerm.type = "button";
-    btnTerm.className = "toast-action-btn";
-    btnTerm.textContent = ">_ ターミナルで開く";
-    btnTerm.addEventListener("click", () => {
-      void openInTerminal(outputPath);
-    });
-
-    actions.appendChild(btnReveal);
-    actions.appendChild(btnTerm);
+    for (const action of actionList) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action-btn";
+      btn.textContent = action.label;
+      btn.addEventListener("click", () => {
+        action.onClick();
+        if (action.dismiss !== false) dismiss(true);
+      });
+      actions.appendChild(btn);
+    }
     toast.appendChild(actions);
   }
 
@@ -395,7 +423,7 @@ function showExportToast(title: string, message: string, outputPath: string): vo
 
   const scheduleDismiss = (delayMs = 6500): void => {
     clearTimer();
-    if (isHovered || isFocused || dismissed) return;
+    if (isHovered || isFocused || dismissed || isError) return;
     dismissTimer = window.setTimeout(() => {
       dismiss(false);
     }, delayMs);
@@ -425,7 +453,7 @@ function showExportToast(title: string, message: string, outputPath: string): vo
   openToastRegionPopover();
   scheduleDismiss(6500);
 
-  const announcement = outputPath
+  const announcement = actionList.length > 0
     ? `${title}。${message} 操作ボタンがあります。`
     : `${title}。${message}`;
   announceToastMessage(announcement);
@@ -1483,9 +1511,27 @@ async function exportPdfFlow(): Promise<void> {
     setStatus(res.message);
     showExportToast("📑 PDF出力完了", res.message, res.output_path);
   } catch (err) {
-    setStatus(`PDF出力エラー: ${String(err)} — WebView印刷ダイアログを開きます`);
-    window.print();
+    const detail = String(err);
+    setStatus(`PDF出力エラー: ${detail}`);
+    showActionToast("PDF出力に失敗しました", describePdfError(detail), {
+      variant: "error",
+      actions: [
+        { label: "再試行", onClick: () => void exportPdfFlow() },
+        { label: "印刷ダイアログで代用", onClick: () => window.print() },
+      ],
+    });
   }
+}
+
+/** PDF 生成エラーを、ユーザーが次に取れる行動がわかる説明に変換する */
+function describePdfError(detail: string): string {
+  if (detail.includes("ブラウザ") && (detail.includes("見つかりません") || detail.includes("起動に失敗"))) {
+    return "PDF の生成には Google Chrome / Microsoft Edge / Chromium のいずれかが必要です。インストール後に再試行してください。";
+  }
+  if (detail.includes("秒以内に完了しなかった")) {
+    return "ブラウザが応答しませんでした。ほかの Chrome ウィンドウを閉じるなどしてから再試行してください。";
+  }
+  return detail;
 }
 
 // ============================================================================

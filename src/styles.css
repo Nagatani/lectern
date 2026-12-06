@@ -1916,6 +1916,10 @@ dialog::backdrop {
   }
 }
 
+.toast-item.is-error {
+  border-left-color: #dc2626;
+}
+
 .toast-item.is-closing {
   opacity: 0;
   transform: translateY(8px);
