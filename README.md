@@ -80,6 +80,9 @@ cargo run -- --cli ../sample-lectures/01_algorithms_and_complexity.md --mode sli
 cargo run -- --cli ../sample-lectures/01_algorithms_and_complexity.md --mode slide --output ../sample-lectures/exports/01_slide.pdf
 ```
 
+> [!NOTE]
+> CLI 出力では、数式 (KaTeX) と Mermaid 図をページ内スクリプトで描画します（数式や図を含む文書の場合のみ、ライブラリを HTML にインライン埋め込み。Mermaid を含むと HTML は約 6 MB になります）。PDF 出力時はヘッドレスブラウザがこの描画の完了を待ってから印刷します。GUI からの出力は描画済みの結果を埋め込むため、スクリプトは含まれません。
+
 ---
 
 ## パッケージング（macOS の `.app` 化 / Windows の `.exe` 化）

@@ -132,6 +132,10 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
     let mut cmd = Command::new(&browser_bin);
     cmd.arg("--headless")
         .arg("--disable-gpu")
+        // CLI 出力では KaTeX / Mermaid をページ内スクリプトで描画するため、印刷前に JS の実行を待つ
+        // （仮想時間なので、描画が早く終われば実時間ではすぐに印刷される）
+        .arg("--virtual-time-budget=20000")
+        .arg("--run-all-compositor-stages-before-draw")
         .arg("--no-pdf-header-footer")
         .arg("--print-to-pdf-no-header")
         .arg(format!("--print-to-pdf={}", output_pdf_path.to_string_lossy()))

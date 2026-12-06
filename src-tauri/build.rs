@@ -5,7 +5,31 @@ use std::path::PathBuf;
 
 fn main() {
     generate_inlined_katex_css();
+    copy_client_render_scripts();
     tauri_build::build()
+}
+
+/// CLI 出力（GUI で描画済みの HTML が無い場合）にインライン埋め込みする KaTeX / Mermaid の JS を OUT_DIR に用意する。
+/// `node_modules` が無い環境でもビルドは通るよう、見つからなければ空ファイルを書き出す（その場合は埋め込みをスキップ）。
+fn copy_client_render_scripts() {
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
+    let node_modules = manifest_dir
+        .parent()
+        .map(|p| p.join("node_modules"))
+        .unwrap_or_else(|| PathBuf::from("../node_modules"));
+
+    for (src_rel, out_name) in [
+        ("katex/dist/katex.min.js", "katex.min.js"),
+        ("mermaid/dist/mermaid.min.js", "mermaid.min.js"),
+    ] {
+        let src = node_modules.join(src_rel);
+        println!("cargo:rerun-if-changed={}", src.display());
+        let content = fs::read_to_string(&src).unwrap_or_default();
+        // `</script` が含まれていても <script> 要素を途中で閉じないようにする
+        let safe = content.replace("</script", "<\\/script");
+        let _ = fs::write(out_dir.join(out_name), safe);
+    }
 }
 
 fn generate_inlined_katex_css() {

@@ -1385,6 +1385,139 @@ fn build_embedded_favicon_data_uri(mode: &str) -> String {
     format!("data:image/svg+xml;base64,{}", encoded)
 }
 
+/// CLI 出力用: KaTeX / Mermaid 本体（`build.rs` が `node_modules` から OUT_DIR に用意。無ければ空文字列）
+const KATEX_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/katex.min.js"));
+const MERMAID_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/mermaid.min.js"));
+
+/// 未描画の `.math-inline` / `.math-display` / `.mermaid-container` をブラウザ上で描画する初期化スクリプト。
+/// GUI プレビューと同じ設定（KaTeX: throwOnError=false / Mermaid: 同一テーマ変数・strict）で描画し、
+/// 完了時に `<html data-lectern-rendered="true">` を付ける（PDF 化やテストで完了を判定できるようにする）。
+const CLIENT_RENDER_INIT_JS: &str = r##"
+  <script>
+    // Lectern: CLI 出力時のオフライン数式・図表描画（GUI 出力では描画済み HTML を埋め込むため不要）
+    (function () {
+      function mathSource(el) {
+        var attr = el.getAttribute("data-math");
+        if (attr !== null) return attr;
+        var text = (el.textContent || "").trim();
+        var m = /^\$\$([\s\S]*)\$\$$/.exec(text) || /^\$([\s\S]*)\$$/.exec(text);
+        return m ? m[1] : text;
+      }
+
+      function renderMath() {
+        if (typeof katex === "undefined") return;
+        document.querySelectorAll(".math-inline, .math-display").forEach(function (el) {
+          if (el.querySelector(".katex")) return;
+          try {
+            katex.render(mathSource(el), el, {
+              displayMode: el.classList.contains("math-display"),
+              throwOnError: false,
+            });
+          } catch (err) {
+            console.warn("KaTeX error:", err);
+          }
+        });
+      }
+
+      async function renderDiagrams() {
+        if (typeof mermaid === "undefined") return;
+        var blocks = Array.prototype.slice.call(document.querySelectorAll(".mermaid-container"));
+        blocks = blocks.filter(function (b) { return !b.querySelector("svg"); });
+        if (blocks.length === 0) return;
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: "base",
+          securityLevel: "strict",
+          flowchart: { htmlLabels: true, useMaxWidth: true, padding: 14 },
+          themeVariables: {
+            background: "#ffffff",
+            primaryColor: "#eff6ff",
+            primaryTextColor: "#1e293b",
+            primaryBorderColor: "#3b82f6",
+            lineColor: "#334155",
+            secondaryColor: "#f0fdf4",
+            secondaryTextColor: "#1e293b",
+            secondaryBorderColor: "#10b981",
+            tertiaryColor: "#faf5ff",
+            tertiaryTextColor: "#1e293b",
+            tertiaryBorderColor: "#8b5cf6",
+            nodeTextColor: "#1e293b",
+            textColor: "#1e293b",
+            mainBkg: "#eff6ff",
+            nodeBorder: "#3b82f6",
+            clusterBkg: "#f8fafc",
+            clusterBorder: "#94a3b8",
+            edgeLabelBackground: "#ffffff",
+            fontFamily: '-apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif',
+            fontSize: "14px",
+          },
+        });
+        // テーマ CSS（本文 14pt / 明朝体など）の影響で図形サイズの計測がずれないよう、隔離した領域で描画する
+        var sandbox = document.createElement("div");
+        sandbox.style.cssText =
+          "position:fixed;top:-9999px;left:-9999px;width:960px;visibility:hidden;pointer-events:none;background:#ffffff;color:#1e293b;font-size:14px;line-height:1.25;letter-spacing:normal;font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif;";
+        document.body.appendChild(sandbox);
+        for (var i = 0; i < blocks.length; i++) {
+          var block = blocks[i];
+          var pre = block.querySelector("pre.mermaid");
+          var code = block.getAttribute("data-mermaid") || (pre ? pre.textContent : "") || "";
+          try {
+            var result = await mermaid.render("lectern-mermaid-" + i, code, sandbox);
+            block.innerHTML = result.svg;
+          } catch (err) {
+            var errPre = document.createElement("pre");
+            errPre.style.cssText = "color:#ef4444;font-size:12px;white-space:pre-wrap;";
+            errPre.textContent = "Mermaid Syntax Error:\n" + String(err);
+            block.replaceChildren(errPre);
+          } finally {
+            sandbox.innerHTML = "";
+          }
+        }
+        sandbox.remove();
+      }
+
+      async function run() {
+        renderMath();
+        try {
+          await renderDiagrams();
+        } finally {
+          document.documentElement.setAttribute("data-lectern-rendered", "true");
+        }
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", run);
+      } else {
+        run();
+      }
+    })();
+  </script>"##;
+
+/// 本文に未描画の数式・Mermaid 図が含まれる場合に限り、必要なライブラリと初期化スクリプトを返す
+fn build_client_render_scripts(body_html: &str) -> String {
+    let needs_math = !KATEX_JS.is_empty()
+        && (body_html.contains(r#"class="math-inline""#) || body_html.contains(r#"class="math-display""#));
+    let needs_mermaid =
+        !MERMAID_JS.is_empty() && body_html.contains(r#"class="mermaid-container""#);
+    if !needs_math && !needs_mermaid {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    if needs_math {
+        out.push_str("\n  <script>");
+        out.push_str(KATEX_JS);
+        out.push_str("</script>");
+    }
+    if needs_mermaid {
+        out.push_str("\n  <script>");
+        out.push_str(MERMAID_JS);
+        out.push_str("</script>");
+    }
+    out.push_str(CLIENT_RENDER_INIT_JS);
+    out
+}
+
 pub fn build_standalone_html(
     markdown: &str,
     rendered_body_html: Option<&str>,
@@ -1410,6 +1543,14 @@ pub fn build_standalone_html_with_base_dir(
 
     // 渡された HTML 内に残っているローカル画像パスもすべて Base64 Data URI に変換
     let body_content = embed_local_images_in_html(raw_body, base_dir);
+
+    // GUI は KaTeX / Mermaid を描画済みの HTML を渡す。CLI など未描画の場合のみ描画スクリプトを埋め込む
+    let is_prerendered = rendered_body_html.is_some_and(|s| !s.trim().is_empty());
+    let client_render_scripts = if is_prerendered {
+        String::new()
+    } else {
+        build_client_render_scripts(&body_content)
+    };
 
     let effective_theme_id = theme_id
         .filter(|s| !s.trim().is_empty())
@@ -2410,7 +2551,7 @@ pub fn build_standalone_html_with_base_dir(
         }}
       }});
     }})();
-  </script>
+  </script>{client_render_scripts}
 </body>
 </html>"##,
         doc_lang = escape_html(doc_lang),
@@ -2423,7 +2564,8 @@ pub fn build_standalone_html_with_base_dir(
         theme_id = escape_html(effective_theme_id),
         body_content = body_content,
         doc_toc_markup_and_script = doc_toc_markup_and_script,
-        code_copy_script = code_copy_script
+        code_copy_script = code_copy_script,
+        client_render_scripts = client_render_scripts
     )
 }
 
@@ -4562,5 +4704,34 @@ title: 発表者ビューテスト
         );
         let back = resolve_local_image_path(&url, None);
         assert!(back.is_none(), "non-existent asset path must not resolve");
+    }
+
+    #[test]
+    fn test_cli_output_embeds_client_renderers_only_when_needed() {
+        let md = "# T\n\n数式 $E=mc^2$\n\n```mermaid\nflowchart LR\n  A --> B\n```\n";
+        let html = build_standalone_html_with_base_dir(md, None, "document", None, None, None);
+        if !KATEX_JS.is_empty() {
+            assert!(html.contains("data-lectern-rendered"), "init script missing");
+            assert!(html.contains("katex.render"));
+        }
+        if !MERMAID_JS.is_empty() {
+            assert!(html.contains("lectern-mermaid-"));
+        }
+
+        // GUI 出力（描画済み HTML あり）にはライブラリを埋め込まない
+        let prerendered = build_standalone_html_with_base_dir(
+            md,
+            Some("<p><span class=\"math-inline\"><span class=\"katex\">E</span></span></p>"),
+            "document",
+            None,
+            None,
+            None,
+        );
+        assert!(!prerendered.contains("data-lectern-rendered"));
+        assert!(prerendered.len() < html.len() || KATEX_JS.is_empty());
+
+        // 数式も図もない文書には何も埋め込まない
+        let plain = build_standalone_html_with_base_dir("# Plain\n\ntext", None, "document", None, None, None);
+        assert!(!plain.contains("data-lectern-rendered"));
     }
 }
