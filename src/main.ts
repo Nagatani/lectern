@@ -20,6 +20,7 @@ import {
 } from "./editor-features";
 import {
   createEditorTabBar,
+  normalizeTabPath,
   type EditorTabBarController,
   type EditorTabDocument,
   type EditorTabSnapshot,
@@ -44,6 +45,12 @@ import { FileMtimeTracker, isSaveConflictError } from "./file-sync";
 import { renderMathAndDiagrams } from "./preview-render";
 import { sanitizePreviewHtml } from "./sanitize";
 import { extractUpdaterNotes } from "./updater-notes";
+import {
+  ExportHistory,
+  exportKindLabel,
+  type ExportKind,
+  type ExportMode,
+} from "./export-history";
 import { openUserManualModal } from "./user-manual";
 
 // ============================================================================
@@ -971,6 +978,7 @@ interface FileWithMeta {
 }
 
 const fileMtimes = new FileMtimeTracker();
+const exportHistory = new ExportHistory(typeof localStorage === "undefined" ? null : localStorage);
 
 async function readFileTracked(filePath: string): Promise<string> {
   const res = await invoke<FileWithMeta>("read_markdown_file_with_meta", { filePath });
@@ -1201,6 +1209,7 @@ function setupFileExplorer(): FileExplorerController {
     onStatus: (msg) => setStatus(msg),
     onEntryRenamed: (oldPath, newPath, isDir) => {
       fileMtimes.rename(oldPath, newPath, isDir);
+      exportHistory.rename(oldPath, newPath, isDir);
       if (editorTabBar) {
         const active = editorTabBar.handleEntryRenamed(oldPath, newPath, isDir);
         if (active) {
@@ -1372,6 +1381,68 @@ async function saveCurrentFile(): Promise<void> {
   }
 }
 
+/** 別名で保存: 新しいパスに書き出し、編集中のタブをそのファイルに切り替える（元のファイルは最後に保存した内容のまま） */
+async function saveCurrentFileAs(): Promise<void> {
+  if (!state.currentFilePath) {
+    await createNewFileFlow(elEditor.value);
+    return;
+  }
+  try {
+    const picked = await invoke<string | null>("pick_markdown_save_path", {
+      currentPath: state.currentFilePath,
+      workspacePath: state.workspacePath,
+    });
+    if (!picked) {
+      setStatus("別名で保存をキャンセルしました");
+      return;
+    }
+    if (normalizeTabPath(picked) === normalizeTabPath(state.currentFilePath)) {
+      await saveCurrentFile();
+      return;
+    }
+
+    const newName = basenameFromPath(picked);
+    const content = elEditor.value;
+    // 上書きの確認は保存ダイアログで済んでいるので、既知の更新時刻による競合チェックは行わない
+    fileMtimes.forget(picked);
+    if (!(await writeFileTracked(picked, content, newName))) return;
+
+    if (editorTabBar) {
+      const oldTab = editorTabBar.getActiveTab();
+      // 保存先のファイルを別タブで開いていた場合、その内容は今書き込んだもので置き換わる
+      const stale = editorTabBar.findTabByPath(picked);
+      if (stale) {
+        editorTabBar.setTabDirty(false, stale.id);
+        await editorTabBar.closeTab(stale.id, captureEditorSnapshot());
+      }
+      if (oldTab) {
+        editorTabBar.setTabDirty(false, oldTab.id);
+        markDirty(false);
+      }
+      await openFile(picked, newName);
+      if (oldTab) {
+        await editorTabBar.closeTab(oldTab.id, captureEditorSnapshot());
+      }
+    } else {
+      await openFile(picked, newName);
+    }
+    void fileExplorer?.refresh();
+    setStatus(`別名で保存しました: ${newName}`);
+  } catch (err) {
+    setStatus(`保存エラー: ${String(err)}`);
+  }
+}
+
+async function saveAllFlow(): Promise<void> {
+  const dirtyCount = editorTabBar?.getDirtyTabs().length ?? (state.isDirty ? 1 : 0);
+  if (dirtyCount === 0) {
+    setStatus("未保存のファイルはありません");
+    return;
+  }
+  const ok = await saveAllDirtyTabs();
+  setStatus(ok ? `${dirtyCount} 件のファイルを保存しました` : "保存できなかったファイルがあります");
+}
+
 async function createNewFileFlow(initialContent: string | null = null): Promise<void> {
   try {
     const createdPath = await invoke<string | null>("create_markdown_file", {
@@ -1414,42 +1485,14 @@ function getFullyRenderedPreviewHtml(): string {
   return clone.innerHTML;
 }
 
-async function exportHtmlFlow(): Promise<void> {
-  if (state.isDirty && state.currentFilePath) {
-    await saveCurrentFile();
-  }
-  await flushPendingCompile();
-  setStatus(`HTMLファイルの保存先を選択してください (テーマ: ${state.currentThemeId})...`);
-  try {
-    const renderedBodyHtml = getFullyRenderedPreviewHtml();
-    const res = await invoke<ExportResult | null>("export_lecture_html", {
-      sourcePath: state.currentFilePath || null,
-      workspacePath: state.workspacePath,
-      markdown: elEditor.value,
-      renderedBodyHtml,
-      mode: state.mode,
-      themeId: state.currentThemeId,
-      customCss: state.inlineCustomCss || null,
-    });
-    if (!res) {
-      setStatus("HTML出力をキャンセルしました");
-      return;
-    }
-    setStatus(res.message);
-    showExportToast("🌐 HTML出力完了", res.message, res.output_path);
-  } catch (err) {
-    setStatus(`HTML出力エラー: ${String(err)}`);
-  }
-}
-
-async function getRenderedSlideBodyHtml(): Promise<string> {
-  if (state.mode === "slide") {
+/** 指定モードで KaTeX / Mermaid までレンダリング済みの本文 HTML を返す（表示中と違うモードならオフスクリーンで生成） */
+async function getRenderedBodyHtml(mode: ExportMode): Promise<string> {
+  if (mode === state.mode) {
     return getFullyRenderedPreviewHtml();
   }
-  // ドキュメント表示中からスライドショー出力した場合も、スライド形式で KaTeX / Mermaid をレンダリングする
   const res = await invoke<CompileResult>("compile_markdown", {
     markdown: elEditor.value,
-    mode: "slide",
+    mode,
     themeId: state.currentThemeId,
     baseDir: getCurrentBaseDir(),
     workspacePath: state.workspacePath || null,
@@ -1460,67 +1503,160 @@ async function getRenderedSlideBodyHtml(): Promise<string> {
   return offscreen.innerHTML;
 }
 
-async function exportSlideshowHtmlFlow(): Promise<void> {
+const EXPORT_COMMANDS: Record<ExportKind, { command: string; icon: string }> = {
+  html: { command: "export_lecture_html", icon: "🌐" },
+  pdf: { command: "export_lecture_pdf", icon: "📑" },
+  slideshow: { command: "export_lecture_slideshow_html", icon: "📽️" },
+};
+
+interface ExportRunOptions {
+  /** 出力時のモード（省略時は現在の表示モード。スライドショーは常に slide） */
+  mode?: ExportMode;
+  /** 指定するとダイアログを出さずにこのパスへ上書き出力する */
+  outputPath?: string;
+}
+
+/** HTML / PDF / スライドショー HTML の出力（保存 → レンダリング確定 → 出力先選択 → 書き出し） */
+async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise<void> {
+  const label = exportKindLabel(kind);
+  const mode: ExportMode = kind === "slideshow" ? "slide" : (opts.mode ?? state.mode);
   if (state.isDirty && state.currentFilePath) {
     await saveCurrentFile();
   }
   await flushPendingCompile();
-  setStatus(`スライドショーHTMLの保存先を選択してください (テーマ: ${state.currentThemeId})...`);
+  const sourcePath = state.currentFilePath || null;
+  const previous = sourcePath ? exportHistory.get(sourcePath) : null;
+  setStatus(
+    opts.outputPath
+      ? `${label}を再出力しています...`
+      : `${label}の保存先を選択してください (テーマ: ${state.currentThemeId})...`
+  );
   try {
-    const renderedBodyHtml = await getRenderedSlideBodyHtml();
-    const res = await invoke<ExportResult | null>("export_lecture_slideshow_html", {
-      sourcePath: state.currentFilePath || null,
+    const renderedBodyHtml = await getRenderedBodyHtml(mode);
+    const res = await invoke<ExportResult | null>(EXPORT_COMMANDS[kind].command, {
+      sourcePath,
       workspacePath: state.workspacePath,
       markdown: elEditor.value,
       renderedBodyHtml,
+      mode,
       themeId: state.currentThemeId,
       customCss: state.inlineCustomCss || null,
+      target: {
+        outputPath: opts.outputPath ?? null,
+        suggestedPath: previous?.kind === kind ? previous.outputPath : null,
+      },
     });
     if (!res) {
-      setStatus("スライドショーHTML出力をキャンセルしました");
+      setStatus(`${label}出力をキャンセルしました`);
       return;
     }
+    if (sourcePath) {
+      exportHistory.record(sourcePath, { kind, outputPath: res.output_path, mode });
+      updateExportMenuState();
+    }
     setStatus(res.message);
-    showExportToast("📽️ スライドショーHTML出力完了", res.message, res.output_path);
+    showExportToast(`${EXPORT_COMMANDS[kind].icon} ${label}出力完了`, res.message, res.output_path);
   } catch (err) {
-    setStatus(`スライドショーHTML出力エラー: ${String(err)}`);
+    const detail = String(err);
+    setStatus(`${label}出力エラー: ${detail}`);
+    const actions: ToastAction[] = [{ label: "再試行", onClick: () => void runExport(kind, opts) }];
+    if (opts.outputPath) {
+      actions.push({ label: "保存先を選び直す", onClick: () => void runExport(kind, { mode }) });
+    }
+    if (kind === "pdf") {
+      actions.push({ label: "印刷ダイアログで代用", onClick: () => window.print() });
+    }
+    showActionToast(
+      `${label}出力に失敗しました`,
+      kind === "pdf" ? describePdfError(detail) : detail,
+      { variant: "error", actions }
+    );
   }
 }
 
-async function exportPdfFlow(): Promise<void> {
-  if (state.isDirty && state.currentFilePath) {
-    await saveCurrentFile();
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.userAgent);
+
+/** "Mod+Shift+E" を OS に合わせた表記（⌘⇧E / Ctrl+Shift+E）にする */
+function formatShortcut(spec: string): string {
+  const parts = spec.split("+");
+  if (IS_MAC) {
+    const map: Record<string, string> = { Mod: "⌘", Shift: "⇧", Alt: "⌥" };
+    return parts.map((p) => map[p] ?? p).join("");
   }
-  await flushPendingCompile();
-  setStatus(`PDFファイルの保存先を選択してください (テーマ: ${state.currentThemeId})...`);
-  try {
-    const renderedBodyHtml = getFullyRenderedPreviewHtml();
-    const res = await invoke<ExportResult | null>("export_lecture_pdf", {
-      sourcePath: state.currentFilePath || null,
-      workspacePath: state.workspacePath,
-      markdown: elEditor.value,
-      renderedBodyHtml,
-      mode: state.mode,
-      themeId: state.currentThemeId,
-      customCss: state.inlineCustomCss || null,
-    });
-    if (!res) {
-      setStatus("PDF出力をキャンセルしました");
+  const map: Record<string, string> = { Mod: "Ctrl" };
+  return parts.map((p) => map[p] ?? p).join("+");
+}
+
+const exportMenu = document.getElementById("export-menu") as HTMLDivElement | null;
+const btnExportMenu = document.getElementById("btn-export-menu") as HTMLButtonElement | null;
+const btnReexport = document.getElementById("btn-reexport") as HTMLButtonElement | null;
+const elReexportDetail = document.getElementById("reexport-detail");
+
+function openExportMenu(): void {
+  if (!exportMenu) return;
+  updateExportMenuState();
+  if (!exportMenu.matches(":popover-open")) exportMenu.showPopover();
+}
+
+/** 再出力項目に、前回の形式と出力先ファイル名を表示する */
+function updateExportMenuState(): void {
+  if (!btnReexport || !elReexportDetail) return;
+  const previous = state.currentFilePath ? exportHistory.get(state.currentFilePath) : null;
+  btnReexport.disabled = !previous;
+  if (previous) {
+    const modeText = previous.kind === "slideshow" ? "" : previous.mode === "slide" ? " · スライド" : " · ドキュメント";
+    elReexportDetail.textContent = `${exportKindLabel(previous.kind)}${modeText} → ${basenameFromPath(previous.outputPath)}`;
+    btnReexport.title = previous.outputPath;
+  } else {
+    elReexportDetail.textContent = state.currentFilePath ? "まだ出力していません" : "ファイルを保存すると使えます";
+    btnReexport.title = "";
+  }
+}
+
+function setupExportMenu(): void {
+  if (!exportMenu || !btnExportMenu) return;
+  exportMenu.querySelectorAll<HTMLElement>("kbd[data-shortcut]").forEach((el) => {
+    el.textContent = formatShortcut(el.dataset.shortcut ?? "");
+  });
+  exportMenu.addEventListener("toggle", (ev) => {
+    if ((ev as ToggleEvent).newState !== "open") return;
+    updateExportMenuState();
+    const rect = btnExportMenu.getBoundingClientRect();
+    const width = exportMenu.offsetWidth;
+    exportMenu.style.top = `${Math.round(rect.bottom + 4)}px`;
+    exportMenu.style.left = `${Math.round(Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)))}px`;
+    exportMenu.querySelector<HTMLButtonElement>(".export-menu-item:not(:disabled)")?.focus();
+  });
+  exportMenu.addEventListener("click", (ev) => {
+    const item = (ev.target as HTMLElement).closest<HTMLButtonElement>(".export-menu-item");
+    if (!item || item.disabled) return;
+    exportMenu.hidePopover();
+    if (item === btnReexport) {
+      reexportCurrentFile();
       return;
     }
-    setStatus(res.message);
-    showExportToast("📑 PDF出力完了", res.message, res.output_path);
-  } catch (err) {
-    const detail = String(err);
-    setStatus(`PDF出力エラー: ${detail}`);
-    showActionToast("PDF出力に失敗しました", describePdfError(detail), {
-      variant: "error",
-      actions: [
-        { label: "再試行", onClick: () => void exportPdfFlow() },
-        { label: "印刷ダイアログで代用", onClick: () => window.print() },
-      ],
-    });
+    const kind = item.dataset.export as ExportKind | undefined;
+    if (kind) void runExport(kind);
+  });
+  exportMenu.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+    ev.preventDefault();
+    const items = [...exportMenu.querySelectorAll<HTMLButtonElement>(".export-menu-item:not(:disabled)")];
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = items[(idx + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length];
+    next?.focus();
+  });
+}
+
+/** 現在のファイルを前回と同じ形式・出力先・モードで出力する（初回は出力メニューを開く） */
+function reexportCurrentFile(): void {
+  const previous = state.currentFilePath ? exportHistory.get(state.currentFilePath) : null;
+  if (!previous) {
+    setStatus("このファイルはまだ出力していません。出力形式を選んでください");
+    openExportMenu();
+    return;
   }
+  void runExport(previous.kind, { mode: previous.mode, outputPath: previous.outputPath });
 }
 
 /** PDF 生成エラーを、ユーザーが次に取れる行動がわかる説明に変換する */
@@ -2359,6 +2495,8 @@ async function setupNativeMenuListener(): Promise<void> {
   try {
     await listen<MenuActionPayload>("menu-action", (event) => {
       const { action, path } = event.payload;
+      // ネイティブメニューの操作ではページ内クリックが起きず、ポップオーバーが自動で閉じないため
+      if (exportMenu?.matches(":popover-open")) exportMenu.hidePopover();
       switch (action) {
         case "file:new":
           void createNewFileFlow();
@@ -2380,14 +2518,23 @@ async function setupNativeMenuListener(): Promise<void> {
         case "file:save":
           void saveCurrentFile();
           break;
+        case "file:save-as":
+          void saveCurrentFileAs();
+          break;
+        case "file:save-all":
+          void saveAllFlow();
+          break;
+        case "file:reexport":
+          reexportCurrentFile();
+          break;
         case "file:export-html":
-          void exportHtmlFlow();
+          void runExport("html");
           break;
         case "file:export-slideshow":
-          void exportSlideshowHtmlFlow();
+          void runExport("slideshow");
           break;
         case "file:export-pdf":
-          void exportPdfFlow();
+          void runExport("pdf");
           break;
         case "file:reveal-explorer":
           void revealInExplorer(state.currentFilePath || state.workspacePath);
@@ -2744,6 +2891,7 @@ async function initApp(): Promise<void> {
     setStatus
   );
   setupPaneLayoutAndResizers();
+  setupExportMenu();
   void setupNativeMenuListener();
   void setupUnsavedCloseGuard();
   void setupExternalChangeReload();

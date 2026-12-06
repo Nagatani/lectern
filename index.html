@@ -67,6 +67,36 @@
             <option value="handout">Handout (講義レジュメ・明朝)</option>
           </select>
 
+          <button
+            type="button"
+            id="btn-export-menu"
+            class="chip-btn"
+            popovertarget="export-menu"
+            aria-haspopup="menu"
+            title="HTML / PDF / スライドショーとして出力"
+          >
+            出力 ▾
+          </button>
+          <div id="export-menu" class="export-menu" popover role="menu" aria-label="出力">
+            <button type="button" role="menuitem" class="export-menu-item" data-export="html">
+              <span>HTML</span><kbd data-shortcut="Mod+Shift+E"></kbd>
+            </button>
+            <button type="button" role="menuitem" class="export-menu-item" data-export="pdf">
+              <span>PDF</span><kbd data-shortcut="Mod+P"></kbd>
+            </button>
+            <button type="button" role="menuitem" class="export-menu-item" data-export="slideshow">
+              <span>スライドショー HTML</span><kbd data-shortcut="Mod+Alt+E"></kbd>
+            </button>
+            <div class="export-menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" class="export-menu-item" id="btn-reexport">
+              <span class="export-menu-label">
+                前回と同じ設定で再出力
+                <small id="reexport-detail" class="export-menu-detail">まだ出力していません</small>
+              </span>
+              <kbd data-shortcut="Mod+E"></kbd>
+            </button>
+          </div>
+
           <button type="button" id="btn-quick-settings" class="chip-btn" title="環境設定を開く (Cmd+, / Ctrl+,)">
             設定
           </button>

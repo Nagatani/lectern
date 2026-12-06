@@ -357,6 +357,39 @@ async fn create_markdown_file(
     Ok(Some(target_path.to_string_lossy().to_string()))
 }
 
+/// 「別名で保存」用の保存ダイアログ（書き込みはフロントエンドが行う）
+#[tauri::command]
+async fn pick_markdown_save_path(
+    current_path: Option<String>,
+    workspace_path: String,
+) -> Result<Option<String>, String> {
+    let current = current_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(Path::new);
+    let dir = current
+        .and_then(Path::parent)
+        .filter(|d| d.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(&workspace_path));
+    let file_name = current
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "new_lecture.md".to_string());
+
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("別名で保存")
+        .add_filter("Markdown Document", &["md", "markdown"])
+        .set_file_name(&file_name);
+    if dir.is_dir() {
+        dialog = dialog.set_directory(&dir);
+    }
+    Ok(dialog
+        .save_file()
+        .await
+        .map(|h| h.path().to_string_lossy().to_string()))
+}
+
 #[tauri::command]
 fn delete_markdown_file(file_path: String) -> Result<(), String> {
     remove_markdown_file(Path::new(&file_path))
@@ -515,27 +548,72 @@ fn default_export_dir_and_filename(
 }
 
 /// 出力先の保存ダイアログ。キャンセル時は `None`、選択時は (出力パス, 画像解決の基準ディレクトリ)
+/// 出力先の指定方法
+#[derive(Debug, Default, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportTarget {
+    /// 指定されていればダイアログを出さずにこのパスへ出力する（「同じ設定で再出力」）
+    output_path: Option<String>,
+    /// ダイアログの初期フォルダ・ファイル名（前回の出力先）
+    suggested_path: Option<String>,
+}
+
+/// 再出力のパスとして使えるか（拡張子が出力形式と一致し、親フォルダが存在する）
+fn usable_export_path(path: &str, filter_exts: &[&str]) -> Option<PathBuf> {
+    let candidate = PathBuf::from(path);
+    let ext = candidate.extension()?.to_str()?.to_ascii_lowercase();
+    let parent_ok = candidate.parent().is_some_and(|p| p.is_dir());
+    (filter_exts.contains(&ext.as_str()) && parent_ok && candidate.is_absolute())
+        .then_some(candidate)
+}
+
+/// 出力先を決める。戻り値は (出力パス, 画像解決の基準フォルダ)。キャンセル時は None
 async fn pick_export_destination(
     source_path: Option<&str>,
     workspace_path: &str,
+    target: &ExportTarget,
     dialog_title: &str,
     filter_name: &str,
     filter_exts: &[&str],
     extension: &str,
-) -> Option<(PathBuf, PathBuf)> {
-    let (default_dir, default_filename) =
+) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let (default_dir, mut default_filename) =
         default_export_dir_and_filename(source_path, workspace_path, extension);
+
+    if let Some(path) = target.output_path.as_deref() {
+        let out = usable_export_path(path, filter_exts).ok_or_else(|| {
+            format!(
+                "前回の出力先に書き込めません（フォルダが存在しない可能性があります）: {}",
+                path
+            )
+        })?;
+        return Ok(Some((out, default_dir)));
+    }
+
+    let mut dialog_dir = default_dir.clone();
+    if let Some(suggested) = target
+        .suggested_path
+        .as_deref()
+        .and_then(|p| usable_export_path(p, filter_exts))
+    {
+        if let (Some(dir), Some(name)) = (suggested.parent(), suggested.file_name()) {
+            dialog_dir = dir.to_path_buf();
+            default_filename = name.to_string_lossy().to_string();
+        }
+    }
 
     let mut dialog = rfd::AsyncFileDialog::new()
         .set_title(dialog_title)
         .add_filter(filter_name, filter_exts)
         .set_file_name(&default_filename);
-    if default_dir.is_dir() {
-        dialog = dialog.set_directory(&default_dir);
+    if dialog_dir.is_dir() {
+        dialog = dialog.set_directory(&dialog_dir);
     }
 
-    let handle = dialog.save_file().await?;
-    Some((handle.path().to_path_buf(), default_dir))
+    let Some(handle) = dialog.save_file().await else {
+        return Ok(None);
+    };
+    Ok(Some((handle.path().to_path_buf(), default_dir)))
 }
 
 /// 指定テーマ → フロントマターの `theme:` → 既定 (handout) の順でテーマ CSS を解決する
@@ -562,6 +640,7 @@ fn mode_label(mode: &str) -> &'static str {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri コマンドの引数はフロントエンドから個別に渡される
 async fn export_lecture_html(
     source_path: Option<String>,
     workspace_path: String,
@@ -570,16 +649,18 @@ async fn export_lecture_html(
     mode: String,
     theme_id: Option<String>,
     custom_css: Option<String>,
+    target: Option<ExportTarget>,
 ) -> Result<Option<ExportResult>, String> {
     let Some((out_path, base_dir)) = pick_export_destination(
         source_path.as_deref(),
         &workspace_path,
+        &target.unwrap_or_default(),
         "HTMLファイルの保存先を選択",
         "HTML Document",
         &["html", "htm"],
         "html",
     )
-    .await
+    .await?
     else {
         return Ok(None);
     };
@@ -622,16 +703,18 @@ async fn export_lecture_slideshow_html(
     rendered_body_html: Option<String>,
     theme_id: Option<String>,
     custom_css: Option<String>,
+    target: Option<ExportTarget>,
 ) -> Result<Option<ExportResult>, String> {
     let Some((out_path, base_dir)) = pick_export_destination(
         source_path.as_deref(),
         &workspace_path,
+        &target.unwrap_or_default(),
         "スライドショー HTML ファイルの保存先を選択",
         "HTML Slideshow",
         &["html", "htm"],
         "html",
     )
-    .await
+    .await?
     else {
         return Ok(None);
     };
@@ -666,6 +749,7 @@ async fn export_lecture_slideshow_html(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri コマンドの引数はフロントエンドから個別に渡される
 async fn export_lecture_pdf(
     source_path: Option<String>,
     workspace_path: String,
@@ -674,16 +758,18 @@ async fn export_lecture_pdf(
     mode: String,
     theme_id: Option<String>,
     custom_css: Option<String>,
+    target: Option<ExportTarget>,
 ) -> Result<Option<ExportResult>, String> {
     let Some((out_path, base_dir)) = pick_export_destination(
         source_path.as_deref(),
         &workspace_path,
+        &target.unwrap_or_default(),
         "PDFファイルの保存先を選択",
         "PDF Document",
         &["pdf"],
         "pdf",
     )
-    .await
+    .await?
     else {
         return Ok(None);
     };
@@ -777,15 +863,24 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let save_file = MenuItemBuilder::with_id("file:save", "保存")
         .accelerator("CmdOrCtrl+S")
         .build(app)?;
+    let save_as = MenuItemBuilder::with_id("file:save-as", "別名で保存...")
+        .accelerator("CmdOrCtrl+Shift+S")
+        .build(app)?;
+    let save_all = MenuItemBuilder::with_id("file:save-all", "すべて保存")
+        .accelerator("CmdOrCtrl+Alt+S")
+        .build(app)?;
+    let reexport = MenuItemBuilder::with_id("file:reexport", "前回と同じ設定で再出力")
+        .accelerator("CmdOrCtrl+E")
+        .build(app)?;
     let export_html = MenuItemBuilder::with_id("file:export-html", "HTML として出力...")
         .accelerator("CmdOrCtrl+Shift+E")
         .build(app)?;
     let export_slideshow =
         MenuItemBuilder::with_id("file:export-slideshow", "スライドショー HTML として出力...")
-            .accelerator("CmdOrCtrl+Shift+S")
+            .accelerator("CmdOrCtrl+Alt+E")
             .build(app)?;
     let export_pdf = MenuItemBuilder::with_id("file:export-pdf", "PDF として出力...")
-        .accelerator("CmdOrCtrl+Shift+P")
+        .accelerator("CmdOrCtrl+P")
         .build(app)?;
     let reveal_explorer = MenuItemBuilder::with_id(
         "file:reveal-explorer",
@@ -805,10 +900,13 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         .item(&recent_submenu)
         .separator()
         .item(&save_file)
+        .item(&save_as)
+        .item(&save_all)
         .separator()
         .item(&export_html)
-        .item(&export_slideshow)
         .item(&export_pdf)
+        .item(&export_slideshow)
+        .item(&reexport)
         .separator()
         .item(&reveal_explorer)
         .item(&open_terminal);
@@ -1055,6 +1153,7 @@ pub fn run() {
             inspect_dropped_path,
             reveal_in_file_explorer,
             open_exported_file,
+            pick_markdown_save_path,
             open_in_terminal,
             pick_workspace_folder,
             pick_image_file,
@@ -1084,6 +1183,26 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reexport_paths_must_match_format_and_existing_folder() {
+        let dir = std::env::temp_dir();
+        let pdf = dir.join("lectern_reexport.pdf");
+        let pdf = pdf.to_string_lossy();
+        assert!(usable_export_path(&pdf, &["pdf"]).is_some());
+        assert!(
+            usable_export_path(&pdf, &["html", "htm"]).is_none(),
+            "wrong format"
+        );
+        assert!(
+            usable_export_path("relative.pdf", &["pdf"]).is_none(),
+            "relative"
+        );
+        let missing = dir.join("lectern_no_such_dir_xyz").join("a.pdf");
+        assert!(usable_export_path(&missing.to_string_lossy(), &["pdf"]).is_none());
+        let exe = dir.join("evil.sh");
+        assert!(usable_export_path(&exe.to_string_lossy(), &["pdf"]).is_none());
+    }
 
     #[test]
     fn test_compile_markdown_document_and_slide_modes_and_themes() {
