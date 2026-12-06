@@ -363,6 +363,20 @@ $$</code></pre>
       </form>
     </dialog>
 
+    <!-- Save Conflict Dialog (file changed on disk by another application) -->
+    <dialog id="modal-external-change" class="modal-dialog">
+      <form method="dialog" class="dialog-form">
+        <h2 class="dialog-title">⚠️ ファイルが外部で変更されています</h2>
+        <p id="modal-external-change-desc" class="dialog-desc">
+          このファイルは開いた後に他のアプリで変更されています。
+        </p>
+        <div class="dialog-actions">
+          <button type="submit" value="cancel" class="btn btn-secondary" autofocus>キャンセル</button>
+          <button type="submit" value="overwrite" class="btn btn-danger">上書き保存</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- Self-Update Modal Dialog (GitHub Releases via tauri-plugin-updater) -->
     <dialog id="modal-updater" class="modal-dialog" closedby="any">
       <form method="dialog" class="dialog-form">

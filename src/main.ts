@@ -170,6 +170,10 @@ const elActivityLogList = document.getElementById("activity-log-list") as HTMLDi
 const btnClearLogs = document.getElementById("btn-clear-logs") as HTMLButtonElement;
 const modalUnsavedClose = document.getElementById("modal-unsaved-close") as HTMLDialogElement;
 const modalUnsavedDesc = document.getElementById("modal-unsaved-desc") as HTMLParagraphElement;
+const modalExternalChange = document.getElementById("modal-external-change") as HTMLDialogElement;
+const modalExternalChangeDesc = document.getElementById(
+  "modal-external-change-desc"
+) as HTMLParagraphElement;
 
 const modalUpdater = document.getElementById("modal-updater") as HTMLDialogElement;
 const elUpdaterTitle = document.getElementById("updater-title") as HTMLHeadingElement;
@@ -939,10 +943,7 @@ async function writeFileTracked(
     return true;
   } catch (err) {
     if (!isSaveConflictError(err)) throw err;
-    const overwrite = await invoke<boolean>("confirm_overwrite_external_change", {
-      fileName: displayName,
-    });
-    if (!overwrite) {
+    if (!(await confirmOverwriteExternalChange(displayName))) {
       setStatus(`保存を中止しました（外部で変更されています）: ${displayName}`);
       return false;
     }
@@ -2387,6 +2388,22 @@ async function setupNativeMenuListener(): Promise<void> {
   } catch (_) {
     // Ignore when running outside Tauri
   }
+}
+
+/** Asks whether to overwrite a file that another application changed. Defaults to cancel. */
+function confirmOverwriteExternalChange(fileName: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    modalExternalChangeDesc.textContent = `「${fileName}」は開いた後に他のアプリで変更されています。Lectern の内容で上書き保存しますか？（外部での変更は失われます）`;
+    modalExternalChange.returnValue = "";
+    const onClose = () => {
+      modalExternalChange.removeEventListener("close", onClose);
+      const ret = modalExternalChange.returnValue;
+      modalExternalChange.returnValue = "";
+      resolve(ret === "overwrite");
+    };
+    modalExternalChange.addEventListener("close", onClose);
+    modalExternalChange.showModal();
+  });
 }
 
 function confirmUnsavedBeforeClose(opts?: {

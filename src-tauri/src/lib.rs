@@ -276,30 +276,6 @@ fn save_markdown_file(
     fs_ops::save_markdown_checked(Path::new(&file_path), &content, expected_mtime_ms)
 }
 
-/// 外部で変更されたファイルを上書きしてよいか、OS 標準のダイアログで確認する
-#[tauri::command]
-async fn confirm_overwrite_external_change(file_name: String) -> bool {
-    let overwrite_label = "上書き保存".to_string();
-    let result = rfd::AsyncMessageDialog::new()
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title("ファイルが外部で変更されています")
-        .set_description(format!(
-            "「{}」は開いた後に他のアプリで変更されています。\n\nLectern の内容で上書き保存しますか？（外部での変更は失われます）",
-            file_name
-        ))
-        .set_buttons(rfd::MessageButtons::OkCancelCustom(
-            overwrite_label.clone(),
-            "キャンセル".to_string(),
-        ))
-        .show()
-        .await;
-    match result {
-        rfd::MessageDialogResult::Ok => true,
-        rfd::MessageDialogResult::Custom(label) => label == overwrite_label,
-        _ => false,
-    }
-}
-
 #[tauri::command]
 async fn create_markdown_file(
     workspace_path: String,
@@ -1029,7 +1005,6 @@ pub fn run() {
             read_markdown_file_with_meta,
             get_file_mtime,
             save_markdown_file,
-            confirm_overwrite_external_change,
             create_markdown_file,
             delete_markdown_file,
             create_folder,
