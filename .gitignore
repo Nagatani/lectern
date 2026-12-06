@@ -18,6 +18,16 @@ pnpm-debug.log*
 /sample-lectures/exports/
 **/exports/*.html
 **/exports/*.pdf
+# Exports default to the source file's folder
+/sample-lectures/**/*.html
+/sample-lectures/**/*.pdf
+
+# Custom themes saved by the CSS editor while a repo folder was open as the workspace
+# (the only intended sample theme is sample-lectures/themes/)
+/themes/
+/src-tauri/themes/
+/src-tauri/icons/themes/
+/sample-lectures/images/themes/
 
 # OS & Editor specific files
 .DS_Store
