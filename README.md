@@ -78,6 +78,12 @@ cargo run -- --cli ../sample-lectures/01_algorithms_and_complexity.md --mode doc
 # スライド形式 (16:9) で HTML と PDF を生成
 cargo run -- --cli ../sample-lectures/01_algorithms_and_complexity.md --mode slide --output ../sample-lectures/exports/01_slide.html
 cargo run -- --cli ../sample-lectures/01_algorithms_and_complexity.md --mode slide --output ../sample-lectures/exports/01_slide.pdf
+
+# 複数ファイルを一括変換（--out-dir 省略時は各入力と同じフォルダ、--format は html / pdf）
+cargo run -- --cli ../sample-lectures/0*.md --mode slide --format pdf --out-dir ../sample-lectures/exports
+
+# オプション一覧
+cargo run -- --cli --help
 ```
 
 > [!NOTE]
