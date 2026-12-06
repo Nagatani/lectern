@@ -7,6 +7,10 @@ date: 2026-11-27
 theme: midnight
 mode: slide
 lang: ja
+# 表紙だけに背景画像を敷くときは、下の 2 行の先頭の # を外して画像のパスを書きます
+# （coverLayout は full＝全面 / left / right。left:40% のように幅も指定できます）
+# coverImage: images/cover.jpg
+# coverLayout: full
 ---
 
 # 本日のアジェンダ
