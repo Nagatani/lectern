@@ -23,8 +23,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run frontend unit tests
-        run: node --test tests/*.test.ts
+      - name: Typecheck tests and run frontend unit tests
+        run: npm test
 
       - name: Typecheck and build frontend
         run: npm run build
@@ -47,6 +47,8 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -55,6 +57,12 @@ jobs:
 
       - name: Ensure frontend dist directory exists for Tauri context
         run: mkdir -p dist
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
