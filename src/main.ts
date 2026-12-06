@@ -682,6 +682,28 @@ function markDirty(dirty: boolean): void {
     clearAutoSaveTimer();
   }
   editorTabBar?.setTabDirty(dirty);
+  updateWindowTitle();
+}
+
+const APP_TITLE = "Lectern";
+let lastWindowTitle = "";
+
+/** ウィンドウタイトルに「● ファイル名 — フォルダ名」を表示する（● は未保存の変更あり） */
+function updateWindowTitle(): void {
+  const folder = basenameFromPath(state.workspacePath || "");
+  const parts: string[] = [];
+  if (state.currentFileName) {
+    parts.push(`${state.isDirty ? "● " : ""}${state.currentFileName}`);
+  }
+  if (folder) parts.push(folder);
+  parts.push(APP_TITLE);
+  const title = parts.join(" — ");
+  if (title === lastWindowTitle) return;
+  lastWindowTitle = title;
+  document.title = title;
+  void getCurrentWindow()
+    .setTitle(title)
+    .catch(() => {});
 }
 
 interface ActivityLogEntry {
@@ -887,6 +909,7 @@ function basenameFromPath(p: string): string {
 function clearCurrentOpenFile(): void {
   state.currentFilePath = "";
   state.currentFileName = "";
+  updateWindowTitle();
   elEditor.value = "";
   if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = "未選択";
   markDirty(false);
@@ -1030,6 +1053,7 @@ async function applyActiveTab(tab: EditorTabDocument | null): Promise<void> {
 
   state.currentFilePath = tab.filePath;
   state.currentFileName = tab.fileName;
+  updateWindowTitle();
   state.currentSlideIndex = tab.slideIndex;
 
   elEditor.value = tab.content;
@@ -1154,6 +1178,7 @@ function setupFileExplorer(): FileExplorerController {
         if (active) {
           state.currentFilePath = active.filePath;
           state.currentFileName = active.fileName;
+          updateWindowTitle();
           if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = active.fileName;
         }
         return;
@@ -1164,6 +1189,7 @@ function setupFileExplorer(): FileExplorerController {
       if (curNorm === oldNorm) {
         state.currentFilePath = newPath;
         state.currentFileName = basenameFromPath(newPath);
+        updateWindowTitle();
         if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = state.currentFileName;
       } else if (isDir && curNorm.startsWith(oldNorm + "/")) {
         const suffix = state.currentFilePath.slice(oldPath.length);
@@ -1200,6 +1226,7 @@ async function loadWorkspace(
       preserveExpanded: isSameWorkspace,
     });
     state.workspacePath = workspacePath;
+    updateWindowTitle();
     elWorkspacePathLabel.textContent = workspacePath;
     elWorkspacePathLabel.title = `${workspacePath} (クリックでFinder / エクスプローラー表示)`;
 
@@ -1283,6 +1310,7 @@ async function openFile(filePath: string, displayName: string): Promise<void> {
     const content = await readFileTracked(filePath);
     state.currentFilePath = filePath;
     state.currentFileName = displayName;
+    updateWindowTitle();
     state.currentSlideIndex = 0;
 
     elEditor.value = content;
