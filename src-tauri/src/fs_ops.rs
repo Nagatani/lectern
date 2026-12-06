@@ -134,13 +134,85 @@ pub fn read_file_utf8(file_path: &Path) -> Result<String, String> {
         .map_err(|e| format!("ファイルの読み込みに失敗しました ({}): {}", file_path.display(), e))
 }
 
+static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 保存時の競合（外部での変更）を示すエラーメッセージの接頭辞。フロントエンドはこれで判定する
+pub const SAVE_CONFLICT_PREFIX: &str = "LECTERN_SAVE_CONFLICT:";
+
+/// ファイルの最終更新時刻（UNIX エポックからのミリ秒）。取得できなければ `None`
+pub fn file_mtime_ms(file_path: &Path) -> Option<u64> {
+    let modified = fs::metadata(file_path).ok()?.modified().ok()?;
+    let ms = modified.duration_since(UNIX_EPOCH).ok()?.as_millis();
+    u64::try_from(ms).ok()
+}
+
+/// UTF-8 テキストを原子的に書き込む。
+/// 同じディレクトリの一時ファイルに書き出してから `rename` で置き換えるため、
+/// 書き込み途中でクラッシュ・電源断が起きても元のファイルが中途半端な内容で壊れない。
+/// 既存ファイルのパーミッションを引き継ぎ、シンボリックリンクはリンク先を更新する。
 pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = file_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("親ディレクトリの作成に失敗しました: {}", e))?;
+    let target = match fs::symlink_metadata(file_path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(file_path).map_err(|e| {
+            format!(
+                "シンボリックリンクの解決に失敗しました ({}): {}",
+                file_path.display(),
+                e
+            )
+        })?,
+        _ => file_path.to_path_buf(),
+    };
+
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    fs::create_dir_all(&parent)
+        .map_err(|e| format!("親ディレクトリの作成に失敗しました: {}", e))?;
+
+    let file_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "untitled".to_string());
+    let seq = ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(".{}.lectern-tmp-{}-{}", file_name, std::process::id(), seq));
+
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = fs::File::create(&temp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        if let Ok(existing) = fs::metadata(&target) {
+            fs::set_permissions(&temp_path, existing.permissions())?;
+        }
+        fs::rename(&temp_path, &target)
+    })();
+
+    write_result.map_err(|e| {
+        let _ = fs::remove_file(&temp_path);
+        format!("ファイルの保存に失敗しました ({}): {}", file_path.display(), e)
+    })
+}
+
+/// Markdown を保存する。`expected_mtime_ms` が指定され、ディスク上の更新時刻がそれと異なる場合は
+/// 他のアプリで変更されたとみなし、上書きせずに `SAVE_CONFLICT_PREFIX` 付きのエラーを返す。
+/// 成功時は保存後の更新時刻を返す。
+pub fn save_markdown_checked(
+    file_path: &Path,
+    content: &str,
+    expected_mtime_ms: Option<u64>,
+) -> Result<Option<u64>, String> {
+    if let (Some(expected), Some(actual)) = (expected_mtime_ms, file_mtime_ms(file_path)) {
+        if expected != actual {
+            return Err(format!(
+                "{} {} は開いた後に他のアプリで変更されています",
+                SAVE_CONFLICT_PREFIX,
+                file_path.display()
+            ));
+        }
     }
-    fs::write(file_path, content)
-        .map_err(|e| format!("ファイルの保存に失敗しました ({}): {}", file_path.display(), e))
+    write_file_utf8(file_path, content)?;
+    Ok(file_mtime_ms(file_path))
 }
 
 pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<PathBuf, String> {
@@ -376,6 +448,68 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn write_file_utf8_is_atomic_and_keeps_no_temp_files() {
+        let tmp = make_temp_dir("atomic");
+        let target = tmp.join("lecture.md");
+        write_file_utf8(&target, "v1").unwrap();
+        write_file_utf8(&target, "v2 — 上書き").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v2 — 上書き");
+        let leftovers: Vec<_> = fs::read_dir(&tmp)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("lectern-tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind");
+
+        // Nested parent directories are created
+        let nested = tmp.join("a").join("b").join("c.md");
+        write_file_utf8(&nested, "deep").unwrap();
+        assert_eq!(fs::read_to_string(&nested).unwrap(), "deep");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_utf8_preserves_permissions_and_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = make_temp_dir("perm_link");
+        let real = tmp.join("real.md");
+        fs::write(&real, "old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = tmp.join("link.md");
+        symlink(&real, &link).unwrap();
+
+        write_file_utf8(&link, "new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn save_markdown_checked_detects_external_modification() {
+        let tmp = make_temp_dir("conflict");
+        let target = tmp.join("lecture.md");
+        fs::write(&target, "original").unwrap();
+        let opened_mtime = file_mtime_ms(&target).unwrap();
+
+        // Matching mtime saves and returns the new mtime
+        let new_mtime = save_markdown_checked(&target, "edit 1", Some(opened_mtime)).unwrap();
+        assert!(new_mtime.is_some());
+
+        // Stale mtime (file changed elsewhere) is rejected without writing
+        let err = save_markdown_checked(&target, "edit 2", Some(opened_mtime.saturating_sub(5_000)))
+            .unwrap_err();
+        assert!(err.starts_with(SAVE_CONFLICT_PREFIX), "{}", err);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "edit 1");
+
+        // No expectation (forced overwrite) always writes
+        save_markdown_checked(&target, "forced", None).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "forced");
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

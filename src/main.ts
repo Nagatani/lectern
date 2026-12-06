@@ -42,6 +42,7 @@ import {
   handleClipboardImagePaste,
   type SettingsController,
 } from "./settings-and-paste";
+import { FileMtimeTracker, isSaveConflictError } from "./file-sync";
 import { resolveMathSource, resolveMermaidSource, sanitizePreviewHtml } from "./sanitize";
 import { extractUpdaterNotes } from "./updater-notes";
 import { openUserManualModal } from "./user-manual";
@@ -1041,15 +1042,88 @@ function captureEditorSnapshot(): EditorTabSnapshot {
   };
 }
 
+// ============================================================================
+// Disk I/O with external-change detection
+// ============================================================================
+
+interface FileWithMeta {
+  content: string;
+  mtime_ms: number | null;
+}
+
+const fileMtimes = new FileMtimeTracker();
+
+async function readFileTracked(filePath: string): Promise<string> {
+  const res = await invoke<FileWithMeta>("read_markdown_file_with_meta", { filePath });
+  fileMtimes.record(filePath, res.mtime_ms);
+  return res.content;
+}
+
+/**
+ * Saves `content`, refusing to silently overwrite a file that another application changed
+ * after it was opened: the user is asked (native dialog) whether to overwrite.
+ * Returns false when the user cancels. Other I/O errors are thrown.
+ */
+async function writeFileTracked(
+  filePath: string,
+  content: string,
+  displayName: string
+): Promise<boolean> {
+  const save = (expectedMtimeMs: number | null) =>
+    invoke<number | null>("save_markdown_file", { filePath, content, expectedMtimeMs });
+  try {
+    fileMtimes.record(filePath, await save(fileMtimes.get(filePath)));
+    return true;
+  } catch (err) {
+    if (!isSaveConflictError(err)) throw err;
+    const overwrite = await invoke<boolean>("confirm_overwrite_external_change", {
+      fileName: displayName,
+    });
+    if (!overwrite) {
+      setStatus(`保存を中止しました（外部で変更されています）: ${displayName}`);
+      return false;
+    }
+    fileMtimes.record(filePath, await save(null));
+    return true;
+  }
+}
+
+/**
+ * When the window regains focus, reload the active file if it changed on disk and has
+ * no unsaved edits. Files with unsaved edits are left alone; saving them will prompt.
+ */
+async function reloadActiveFileIfChangedExternally(): Promise<void> {
+  const filePath = state.currentFilePath;
+  if (!filePath || state.isDirty) return;
+  const diskMtime = await invoke<number | null>("get_file_mtime", { filePath });
+  if (!fileMtimes.hasExternalChange(filePath, diskMtime)) return;
+  try {
+    const content = await readFileTracked(filePath);
+    if (state.currentFilePath !== filePath || state.isDirty) return;
+    if (content === elEditor.value) return;
+    const { selectionStart, selectionEnd, scrollTop } = elEditor;
+    elEditor.value = content;
+    const max = content.length;
+    elEditor.setSelectionRange(Math.min(selectionStart, max), Math.min(selectionEnd, max));
+    elEditor.scrollTop = scrollTop;
+    editorTabBar?.updateActiveSnapshot({ content });
+    const activeTab = editorTabBar?.getActiveTab();
+    if (activeTab) activeTab.content = content;
+    markDirty(false);
+    updateLineNumbersAndStats();
+    scheduleCompile();
+    setStatus(`外部での変更を読み込みました: ${state.currentFileName}`);
+  } catch (err) {
+    setStatus(`再読み込みエラー: ${String(err)}`);
+  }
+}
+
 async function saveTabToDisk(tab: EditorTabDocument): Promise<boolean> {
   if (!tab.filePath) return false;
   const activeTab = editorTabBar?.getActiveTab();
   const content = activeTab && activeTab.id === tab.id ? elEditor.value : tab.content;
   try {
-    await invoke("save_markdown_file", {
-      filePath: tab.filePath,
-      content,
-    });
+    if (!(await writeFileTracked(tab.filePath, content, tab.fileName))) return false;
     tab.content = content;
     editorTabBar?.setTabDirty(false, tab.id);
     if (activeTab && activeTab.id === tab.id) {
@@ -1209,6 +1283,7 @@ function setupFileExplorer(): FileExplorerController {
     },
     onStatus: (msg) => setStatus(msg),
     onEntryRenamed: (oldPath, newPath, isDir) => {
+      fileMtimes.rename(oldPath, newPath, isDir);
       if (editorTabBar) {
         const active = editorTabBar.handleEntryRenamed(oldPath, newPath, isDir);
         if (active) {
@@ -1231,6 +1306,7 @@ function setupFileExplorer(): FileExplorerController {
       }
     },
     onEntryDeleted: (deletedPath, isDir) => {
+      fileMtimes.forget(deletedPath, isDir);
       if (editorTabBar) {
         editorTabBar.handleEntryDeleted(deletedPath, isDir);
         return;
@@ -1333,17 +1409,13 @@ async function openFile(filePath: string, displayName: string): Promise<void> {
         }
         return;
       }
-      const content = await invoke<string>("read_markdown_file", {
-        filePath,
-      });
+      const content = await readFileTracked(filePath);
       editorTabBar.openOrActivateTab(filePath, displayName, content, captureEditorSnapshot());
       setStatus(`ファイルを開きました: ${displayName}`);
       return;
     }
 
-    const content = await invoke<string>("read_markdown_file", {
-      filePath,
-    });
+    const content = await readFileTracked(filePath);
     state.currentFilePath = filePath;
     state.currentFileName = displayName;
     state.currentSlideIndex = 0;
@@ -1369,10 +1441,9 @@ async function saveCurrentFile(): Promise<void> {
     return;
   }
   try {
-    await invoke("save_markdown_file", {
-      filePath: state.currentFilePath,
-      content: elEditor.value,
-    });
+    if (!(await writeFileTracked(state.currentFilePath, elEditor.value, state.currentFileName))) {
+      return;
+    }
     markDirty(false);
     setStatus(`保存しました: ${state.currentFileName}`);
   } catch (err) {
@@ -2481,6 +2552,16 @@ function confirmUnsavedBeforeClose(opts?: {
   });
 }
 
+async function setupExternalChangeReload(): Promise<void> {
+  try {
+    await getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) void reloadActiveFileIfChangedExternally();
+    });
+  } catch (_) {
+    // Ignore when running outside Tauri
+  }
+}
+
 async function setupUnsavedCloseGuard(): Promise<void> {
   const hasAnyUnsaved = (): boolean =>
     state.isDirty || (editorTabBar?.hasDirtyTabs() ?? false);
@@ -2709,6 +2790,7 @@ async function initApp(): Promise<void> {
   setupPaneLayoutAndResizers();
   void setupNativeMenuListener();
   void setupUnsavedCloseGuard();
+  void setupExternalChangeReload();
   void setupNativeDragDrop();
   // 起動後しばらくしてからバックグラウンドで静かにアップデート確認（オフライン時は無視）
   window.setTimeout(() => {

@@ -239,14 +239,65 @@ fn list_workspace_files(workspace_path: String) -> Result<Vec<FileEntry>, String
     list_markdown_workspace(Path::new(&workspace_path))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileWithMeta {
+    pub content: String,
+    pub mtime_ms: Option<u64>,
+}
+
 #[tauri::command]
 fn read_markdown_file(file_path: String) -> Result<String, String> {
     read_file_utf8(Path::new(&file_path))
 }
 
+/// 内容と最終更新時刻をまとめて返す（保存時の外部変更検知に使う）
 #[tauri::command]
-fn save_markdown_file(file_path: String, content: String) -> Result<(), String> {
-    write_file_utf8(Path::new(&file_path), &content)
+fn read_markdown_file_with_meta(file_path: String) -> Result<FileWithMeta, String> {
+    let path = Path::new(&file_path);
+    let content = read_file_utf8(path)?;
+    Ok(FileWithMeta {
+        content,
+        mtime_ms: fs_ops::file_mtime_ms(path),
+    })
+}
+
+#[tauri::command]
+fn get_file_mtime(file_path: String) -> Option<u64> {
+    fs_ops::file_mtime_ms(Path::new(&file_path))
+}
+
+/// 保存して保存後の更新時刻を返す。`expected_mtime_ms` がディスクと食い違う場合は上書きせず競合エラーを返す
+#[tauri::command]
+fn save_markdown_file(
+    file_path: String,
+    content: String,
+    expected_mtime_ms: Option<u64>,
+) -> Result<Option<u64>, String> {
+    fs_ops::save_markdown_checked(Path::new(&file_path), &content, expected_mtime_ms)
+}
+
+/// 外部で変更されたファイルを上書きしてよいか、OS 標準のダイアログで確認する
+#[tauri::command]
+async fn confirm_overwrite_external_change(file_name: String) -> bool {
+    let overwrite_label = "上書き保存".to_string();
+    let result = rfd::AsyncMessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("ファイルが外部で変更されています")
+        .set_description(format!(
+            "「{}」は開いた後に他のアプリで変更されています。\n\nLectern の内容で上書き保存しますか？（外部での変更は失われます）",
+            file_name
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            overwrite_label.clone(),
+            "キャンセル".to_string(),
+        ))
+        .show()
+        .await;
+    match result {
+        rfd::MessageDialogResult::Ok => true,
+        rfd::MessageDialogResult::Custom(label) => label == overwrite_label,
+        _ => false,
+    }
 }
 
 #[tauri::command]
@@ -947,7 +998,10 @@ pub fn run() {
             save_pasted_image,
             list_workspace_files,
             read_markdown_file,
+            read_markdown_file_with_meta,
+            get_file_mtime,
             save_markdown_file,
+            confirm_overwrite_external_change,
             create_markdown_file,
             delete_markdown_file,
             create_folder,
