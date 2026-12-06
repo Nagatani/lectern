@@ -294,12 +294,65 @@ export function getCursorLineCol(editor: HTMLTextAreaElement): { line: number; c
   return { line, col };
 }
 
+const MIRROR_STYLE_PROPS = [
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "fontStyle",
+  "lineHeight",
+  "letterSpacing",
+  "wordSpacing",
+  "tabSize",
+  "textIndent",
+  "whiteSpace",
+  "overflowWrap",
+  "wordBreak",
+  "paddingTop",
+] as const;
+
+/**
+ * テキストエリア内で `offset` の位置が内容の先頭から何 px 下にあるかを測る。
+ * 折り返し表示では論理行と表示行がずれるため、同じ幅・書式の非表示要素に前方のテキストを流し込んで測る
+ */
+function measureOffsetTop(editor: HTMLTextAreaElement, offset: number): number | null {
+  const cs = window.getComputedStyle(editor);
+  const width = editor.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  if (!(width > 0)) return null;
+  const mirror = document.createElement("div");
+  for (const prop of MIRROR_STYLE_PROPS) {
+    mirror.style[prop] = cs[prop];
+  }
+  Object.assign(mirror.style, {
+    position: "absolute",
+    visibility: "hidden",
+    top: "0",
+    left: "-99999px",
+    boxSizing: "content-box",
+    width: `${width}px`,
+    paddingLeft: "0",
+    paddingRight: "0",
+    border: "0",
+    overflow: "hidden",
+  });
+  mirror.textContent = editor.value.slice(0, offset);
+  const marker = document.createElement("span");
+  marker.textContent = "​";
+  mirror.append(marker);
+  document.body.append(mirror);
+  const top = marker.offsetTop;
+  mirror.remove();
+  return top;
+}
+
 export function scrollEditorToOffset(editor: HTMLTextAreaElement, offset: number): void {
-  const before = editor.value.slice(0, offset);
-  const lineIndex = before.split("\n").length - 1;
   const computed = window.getComputedStyle(editor);
   const lineHeight = parseFloat(computed.lineHeight) || 21.6;
-  const targetTop = Math.max(0, lineIndex * lineHeight - editor.clientHeight * 0.35);
+  let top = measureOffsetTop(editor, offset);
+  if (top === null) {
+    const lineIndex = editor.value.slice(0, offset).split("\n").length - 1;
+    top = lineIndex * lineHeight;
+  }
+  const targetTop = Math.max(0, top - editor.clientHeight * 0.35);
   editor.scrollTop = targetTop;
   editor.dispatchEvent(new Event("scroll"));
 }
