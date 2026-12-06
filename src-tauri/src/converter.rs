@@ -1476,6 +1476,38 @@ pub fn build_standalone_html_with_base_dir(
     theme_css: Option<&str>,
     base_dir: Option<&Path>,
 ) -> String {
+    let (html, client_render_scripts) = build_standalone_html_parts(
+        markdown,
+        rendered_body_html,
+        mode,
+        theme_id,
+        theme_css,
+        base_dir,
+    );
+    insert_before_closing_body(&html, &client_render_scripts)
+}
+
+/// `</body>` の直前（最後の出現位置）に `insertion` を差し込む
+fn insert_before_closing_body(html: &str, insertion: &str) -> String {
+    if insertion.is_empty() {
+        return html.to_string();
+    }
+    match html.rfind("\n</body>") {
+        Some(idx) => format!("{}{}{}", &html[..idx], insertion, &html[idx..]),
+        None => format!("{}{}", html, insertion),
+    }
+}
+
+/// スタンドアロン HTML 本体と、CLI 出力用の数式・図表描画スクリプト（不要なら空）を分けて返す。
+/// スライドショー出力は末尾のスクリプトを差し替えるため、描画スクリプトは最後に別途差し込む
+fn build_standalone_html_parts(
+    markdown: &str,
+    rendered_body_html: Option<&str>,
+    mode: &str,
+    theme_id: Option<&str>,
+    theme_css: Option<&str>,
+    base_dir: Option<&Path>,
+) -> (String, String) {
     let compiled = compile_lecture_markdown_with_options(markdown, mode, theme_id, base_dir);
     let raw_body = rendered_body_html
         .filter(|s| !s.trim().is_empty())
@@ -1549,7 +1581,7 @@ pub fn build_standalone_html_with_base_dir(
     let title = escape_html(title);
     let mode = escape_html(mode);
     let theme_id = escape_html(effective_theme_id);
-    render_template(
+    let html = render_template(
         STANDALONE_TEMPLATE,
         &[
             ("doc_lang", &doc_lang),
@@ -1565,9 +1597,9 @@ pub fn build_standalone_html_with_base_dir(
             ("slide_live_region", slide_live_region),
             ("doc_toc_markup_and_script", doc_toc_markup_and_script),
             ("code_copy_script", code_copy_script),
-            ("client_render_scripts", &client_render_scripts),
         ],
-    )
+    );
+    (html, client_render_scripts)
 }
 
 /// Web ブラウザ上で全画面・16:9 スケール対応のスライドショーとしてプレゼン再生できる
@@ -1579,7 +1611,7 @@ pub fn build_slideshow_html_with_base_dir(
     theme_css: Option<&str>,
     base_dir: Option<&Path>,
 ) -> String {
-    let base_html = build_standalone_html_with_base_dir(
+    let (base_html, client_render_scripts) = build_standalone_html_parts(
         markdown,
         rendered_body_html,
         "slide",
@@ -1599,11 +1631,12 @@ pub fn build_slideshow_html_with_base_dir(
     );
     let with_css = with_body_cls.replacen("</head>", slideshow_css, 1);
 
-    if let Some(script_idx) = with_css.rfind("  <script>") {
+    let with_hud = if let Some(script_idx) = with_css.rfind("  <script>") {
         format!("{}{}\n</html>", &with_css[..script_idx], slideshow_hud_and_script)
     } else {
         with_css.replacen("</body>", slideshow_hud_and_script, 1)
-    }
+    };
+    insert_before_closing_body(&with_hud, &client_render_scripts)
 }
 
 #[cfg(test)]
@@ -2147,5 +2180,18 @@ title: 発表者ビューテスト
         // 数式も図もない文書には何も埋め込まない
         let plain = build_standalone_html_with_base_dir("# Plain\n\ntext", None, "document", None, None, None);
         assert!(!plain.contains("data-lectern-rendered"));
+    }
+
+    #[test]
+    fn test_slideshow_keeps_client_render_script_after_hud() {
+        let md = "# A\n\n$x^2$\n\n---\n\n# B\n";
+        let html = build_slideshow_html_with_base_dir(md, None, None, None, None);
+        assert!(html.contains("slideshow-hud"));
+        if !KATEX_JS.is_empty() {
+            let init = html.find("data-lectern-rendered").expect("init script must survive");
+            let hud = html.find("slideshow-hud").unwrap();
+            assert!(init > hud, "render script must come after the HUD");
+        }
+        assert!(html.trim_end().ends_with("</html>"));
     }
 }
