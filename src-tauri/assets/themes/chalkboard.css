@@ -1,0 +1,166 @@
+/* Theme: Chalkboard (黒板・チョーク) */
+.lecture-render-root,
+.lecture-render-root .lecture-slide {
+  background-color: #173528 !important;
+  color: #f3f6f4 !important;
+  border: 6px solid #7c5332 !important;
+  box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.35), 0 10px 25px rgba(0, 0, 0, 0.2) !important;
+}
+.lecture-render-root .lecture-doc-header {
+  border-bottom: 2px dashed rgba(255, 255, 255, 0.35) !important;
+}
+.lecture-render-root .lecture-doc-title,
+.lecture-render-root h1 {
+  color: #fef08a !important;
+  border-bottom-color: rgba(254, 240, 138, 0.35) !important;
+}
+.lecture-render-root h2 {
+  color: #7dd3fc !important;
+}
+.lecture-render-root h3 {
+  color: #bbf7d0 !important;
+}
+.lecture-render-root .lecture-doc-meta,
+.lecture-render-root .slide-footer {
+  color: #cbd5e1 !important;
+  border-top-color: rgba(255, 255, 255, 0.25) !important;
+}
+.lecture-render-root code:not(pre code) {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  color: #fde047 !important;
+}
+.lecture-render-root th {
+  background-color: rgba(0, 0, 0, 0.28) !important;
+  color: #fef08a !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+}
+.lecture-render-root td {
+  border-color: rgba(255, 255, 255, 0.25) !important;
+  color: #f3f6f4 !important;
+}
+.lecture-render-root .callout {
+  background-color: rgba(0, 0, 0, 0.24) !important;
+  border-left-color: #fde047 !important;
+  color: #f8fafc !important;
+}
+.lecture-render-root .mermaid-container {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+.lecture-render-root .course-badge {
+  background-color: rgba(254, 240, 138, 0.16) !important;
+  color: #fef08a !important;
+  border-color: rgba(254, 240, 138, 0.45) !important;
+}
+.lecture-render-root .lecture-doc-description {
+  background-color: rgba(0, 0, 0, 0.22) !important;
+  border-left-color: #7dd3fc !important;
+  color: #f3f6f4 !important;
+}
+.lecture-render-root .description-label {
+  color: #7dd3fc !important;
+}
+.lecture-render-root .description-text {
+  color: #f3f6f4 !important;
+}
+.lecture-render-root input.task-list-checkbox {
+  --cb-size: 1.32em;
+  --cb-radius: 0.25em;
+  --cb-border: #fef08a;
+  --cb-bg: rgba(255, 255, 255, 0.08);
+  --cb-checked-bg: #fef08a;
+  --cb-check-color: #173528;
+}
+.lecture-render-root a { color: #7dd3fc !important; }
+.lecture-render-root strong { color: #fef08a !important; }
+.lecture-render-root hr { border-color: rgba(255, 255, 255, 0.28) !important; }
+.lecture-render-root .katex { color: #f8fafc !important; }
+.lecture-render-root blockquote {
+  background-color: rgba(0, 0, 0, 0.22) !important;
+  border-left: 4px solid #7dd3fc !important;
+  color: #e2e8f0 !important;
+  padding: 0.7rem 1.1rem;
+  border-radius: 0 6px 6px 0;
+}
+.lecture-render-root .callout-note { border-left-color: #7dd3fc !important; }
+.lecture-render-root .callout-tip { border-left-color: #86efac !important; }
+.lecture-render-root .callout-important { border-left-color: #fde047 !important; }
+.lecture-render-root .callout-warning { border-left-color: #fdba74 !important; }
+.lecture-render-root .code-block-wrapper { border-color: rgba(255, 255, 255, 0.22) !important; }
+.lecture-render-root .code-block-header {
+  background-color: rgba(0, 0, 0, 0.48) !important;
+  color: #cbd5e1 !important;
+}
+
+/* Slide Mode (16:9) Optimization for Chalkboard */
+.lecture-render-root .lecture-slide {
+  padding: 32px 44px 24px;
+  font-size: 0.94rem;
+  line-height: 1.56;
+}
+.lecture-render-root .lecture-slide > :first-child { margin-top: 0; }
+.lecture-render-root .lecture-slide .lecture-doc-header { margin-bottom: 14px; padding-bottom: 12px; }
+.lecture-render-root .lecture-slide .lecture-doc-title { font-size: 1.75rem; line-height: 1.3; }
+.lecture-render-root .lecture-slide h1 { font-size: 1.6rem; line-height: 1.3; margin: 0 0 0.55rem; }
+.lecture-render-root .lecture-slide h2 { font-size: 1.3rem; line-height: 1.35; margin: 0.45rem 0 0.45rem; }
+.lecture-render-root .lecture-slide h3 { font-size: 1.1rem; line-height: 1.35; margin: 0.4rem 0 0.35rem; }
+.lecture-render-root .lecture-slide p { margin: 0.42rem 0; line-height: 1.6; }
+.lecture-render-root .lecture-slide ul,
+.lecture-render-root .lecture-slide ol { margin: 0.4rem 0 0.55rem; line-height: 1.55; }
+.lecture-render-root .lecture-slide li { margin-bottom: 0.25rem; }
+.lecture-render-root .lecture-slide .code-block-wrapper { margin: 0.55rem 0; }
+.lecture-render-root .lecture-slide .code-block-wrapper pre {
+  padding: 10px 14px !important;
+  font-size: 0.8rem !important;
+  line-height: 1.45 !important;
+  max-height: 295px;
+  overflow: auto;
+}
+.lecture-render-root .lecture-slide .mermaid-container {
+  margin: 0.6rem 0;
+  padding: 10px 14px;
+  max-height: 315px;
+  overflow: auto;
+}
+.lecture-render-root .lecture-slide .mermaid-container svg {
+  max-height: 285px !important;
+  width: auto !important;
+  max-width: 100% !important;
+}
+.lecture-render-root .lecture-slide table { margin: 0.55rem 0; font-size: 0.85rem; line-height: 1.45; }
+.lecture-render-root .lecture-slide th,
+.lecture-render-root .lecture-slide td { padding: 6px 10px; }
+.lecture-render-root .lecture-slide img {
+  max-height: 325px !important;
+  width: auto !important;
+  max-width: 100% !important;
+  object-fit: contain;
+  display: block;
+  margin: 0.45rem auto;
+}
+.lecture-render-root .lecture-slide .callout { margin: 0.55rem 0; padding: 0.65rem 1rem; font-size: 0.92rem; }
+/* Document Auto-ToC palette for Chalkboard */
+body.theme-chalkboard {
+  --doc-toc-bg: rgba(23, 53, 40, 0.96);
+  --doc-toc-header-bg: #11281e;
+  --doc-toc-border: rgba(255, 255, 255, 0.28);
+  --doc-toc-text: #f3f6f4;
+  --doc-toc-text-h1: #fef08a;
+  --doc-toc-text-muted: #cbd5e1;
+  --doc-toc-hover-bg: rgba(255, 255, 255, 0.12);
+  --doc-toc-hover-text: #fef08a;
+  --doc-toc-accent: #fef08a;
+  --doc-toc-accent-text: #173528;
+  --doc-toc-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+@media print {
+  .lecture-render-root .lecture-slide {
+    background-color: #173528 !important;
+    color: #f3f6f4 !important;
+    border: 4px solid #7c5332 !important;
+    box-shadow: none !important;
+    overflow: hidden !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

@@ -1,0 +1,770 @@
+
+  <button type="button" id="ss-edge-prev" class="slideshow-edge-nav edge-prev" aria-label="前のスライド" title="前のスライド (←)"><span>‹</span></button>
+  <button type="button" id="ss-edge-next" class="slideshow-edge-nav edge-next" aria-label="次のスライド" title="次のスライド (→)"><span>›</span></button>
+
+  <aside id="ss-notes-drawer" class="slideshow-notes-drawer" hidden aria-label="スピーカーノート">
+    <div class="slideshow-notes-header">
+      <div>🗒 スピーカーノート<span id="ss-notes-slide-label" class="slideshow-notes-slide-label"></span></div>
+      <button type="button" id="ss-notes-close" class="slideshow-notes-close" aria-label="ノートを閉じる">✕</button>
+    </div>
+    <div id="ss-notes-body" class="slideshow-notes-body"></div>
+  </aside>
+
+  <div id="ss-toc-menu" class="slideshow-toc-menu" hidden role="dialog" aria-label="スライド目次">
+    <div class="slideshow-toc-header">
+      <span>📑 目次・スライドジャンプ</span>
+      <button type="button" id="ss-toc-close" class="slideshow-modal-close" aria-label="目次を閉じる">✕</button>
+    </div>
+    <div id="ss-toc-list" class="slideshow-toc-list" role="listbox"></div>
+  </div>
+
+  <div id="ss-help-overlay" class="slideshow-help-overlay" hidden role="dialog" aria-modal="true" aria-label="キーボードショートカット一覧">
+    <div class="slideshow-help-card">
+      <div class="slideshow-help-header">
+        <span>⌨️ キーボードショートカット</span>
+        <button type="button" id="ss-help-close" class="slideshow-modal-close" aria-label="ヘルプを閉じる">✕</button>
+      </div>
+      <ul class="slideshow-help-list">
+        <li><span>次のスライド</span><span class="slideshow-help-keys"><kbd>→</kbd><kbd>↓</kbd><kbd>Space</kbd><kbd>PgDn</kbd><kbd>Enter</kbd></span></li>
+        <li><span>前のスライド</span><span class="slideshow-help-keys"><kbd>←</kbd><kbd>↑</kbd><kbd>PgUp</kbd><kbd>Backspace</kbd></span></li>
+        <li><span>最初 / 最後のスライド</span><span class="slideshow-help-keys"><kbd>Home</kbd><kbd>End</kbd></span></li>
+        <li><span>スライド一覧（オーバービュー）</span><span class="slideshow-help-keys"><kbd>O</kbd><kbd>G</kbd></span></li>
+        <li><span>目次・スライドジャンプ</span><span class="slideshow-help-keys"><kbd>T</kbd></span></li>
+        <li><span>スピーカーノート表示切替</span><span class="slideshow-help-keys"><kbd>N</kbd></span></li>
+        <li><span>発表者ビューを開く</span><span class="slideshow-help-keys"><kbd>P</kbd></span></li>
+        <li><span>全画面表示切替</span><span class="slideshow-help-keys"><kbd>F</kbd></span></li>
+        <li><span>ショートカットヘルプ</span><span class="slideshow-help-keys"><kbd>?</kbd></span></li>
+        <li><span>オーバーレイ・一覧を閉じる</span><span class="slideshow-help-keys"><kbd>Esc</kbd></span></li>
+      </ul>
+    </div>
+  </div>
+
+  <section id="ss-presenter-dashboard" class="presenter-dashboard" hidden aria-label="発表者ビュー">
+    <header class="presenter-topbar">
+      <div class="presenter-topbar-left">
+        <span class="presenter-badge">🎙 発表者ビュー</span>
+        <button type="button" id="presenter-prev" class="presenter-btn" title="前のスライド (←)">◀ 前へ</button>
+        <span id="presenter-counter" class="presenter-counter">1 / 1</span>
+        <button type="button" id="presenter-next" class="presenter-btn" title="次のスライド (→)">次へ ▶</button>
+      </div>
+      <div class="presenter-topbar-right">
+        <div class="presenter-timer-group" aria-label="経過タイマー">
+          <span id="presenter-timer" class="presenter-timer-value">00:00:00</span>
+          <button type="button" id="presenter-timer-toggle" class="presenter-btn">▶ 開始</button>
+          <button type="button" id="presenter-timer-reset" class="presenter-btn">↺ リセット</button>
+        </div>
+        <span id="presenter-clock" class="presenter-clock" aria-label="現在時刻">--:--:--</span>
+      </div>
+    </header>
+    <div class="presenter-main">
+      <section class="presenter-panel presenter-panel-current" aria-label="現在のスライド">
+        <div class="presenter-panel-header">
+          <span>現在のスライド</span>
+          <span id="presenter-current-title" class="presenter-panel-subtitle"></span>
+        </div>
+        <div id="presenter-current-stage" class="presenter-stage"></div>
+      </section>
+      <div class="presenter-right-col">
+        <section class="presenter-panel presenter-panel-next" aria-label="次のスライド">
+          <div class="presenter-panel-header">
+            <span>次のスライド</span>
+            <span id="presenter-next-title" class="presenter-panel-subtitle"></span>
+          </div>
+          <div id="presenter-next-stage" class="presenter-stage"></div>
+        </section>
+        <section class="presenter-panel presenter-panel-notes" aria-label="スピーカーノート">
+          <div class="presenter-panel-header">
+            <span>🗒 スピーカーノート</span>
+          </div>
+          <div id="presenter-notes-body" class="presenter-notes-body"></div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <div class="slideshow-hud" role="toolbar" aria-label="スライドショー操作">
+    <button type="button" id="ss-prev" title="前のスライド (← / PageUp)">◀</button>
+    <button type="button" id="ss-counter" class="hud-counter" title="目次・スライドジャンプ (T)" aria-haspopup="dialog" aria-expanded="false">1 / 1</button>
+    <button type="button" id="ss-next" title="次のスライド (→ / Space / PageDown)">▶</button>
+    <span class="hud-sep" aria-hidden="true"></span>
+    <button type="button" id="ss-overview" title="スライド一覧グリッド (O / G)">⊞ 一覧</button>
+    <button type="button" id="ss-notes-toggle" title="スピーカーノート (N)">🗒 ノート<span id="ss-notes-dot" class="hud-note-dot" hidden></span></button>
+    <button type="button" id="ss-presenter-toggle" title="発表者ビューを開く (P)">🎙 発表者</button>
+    <button type="button" id="ss-fullscreen" title="全画面表示切替 (F)">⛶ 全画面</button>
+    <button type="button" id="ss-help-toggle" title="ショートカット一覧 (?)">?</button>
+  </div>
+  <div class="slideshow-progress" aria-hidden="true">
+    <div id="ss-progress-fill" class="slideshow-progress-fill"></div>
+  </div>
+  <script>
+    (function () {
+      const root = document.querySelector(".lecture-render-root");
+      const slides = Array.from(document.querySelectorAll(".lecture-slide"));
+      if (!root || slides.length === 0) return;
+
+      const btnPrev = document.getElementById("ss-prev");
+      const btnNext = document.getElementById("ss-next");
+      const btnEdgePrev = document.getElementById("ss-edge-prev");
+      const btnEdgeNext = document.getElementById("ss-edge-next");
+      const btnOverview = document.getElementById("ss-overview");
+      const btnNotes = document.getElementById("ss-notes-toggle");
+      const elNotesDot = document.getElementById("ss-notes-dot");
+      const btnPresenter = document.getElementById("ss-presenter-toggle");
+      const btnFullscreen = document.getElementById("ss-fullscreen");
+      const btnHelp = document.getElementById("ss-help-toggle");
+      const elCounter = document.getElementById("ss-counter");
+      const elProgress = document.getElementById("ss-progress-fill");
+
+      const presenterDashboard = document.getElementById("ss-presenter-dashboard");
+      const btnPresenterPrev = document.getElementById("presenter-prev");
+      const btnPresenterNext = document.getElementById("presenter-next");
+      const elPresenterCounter = document.getElementById("presenter-counter");
+      const elPresenterCurrentTitle = document.getElementById("presenter-current-title");
+      const elPresenterNextTitle = document.getElementById("presenter-next-title");
+      const elPresenterCurrentStage = document.getElementById("presenter-current-stage");
+      const elPresenterNextStage = document.getElementById("presenter-next-stage");
+      const elPresenterNotesBody = document.getElementById("presenter-notes-body");
+      const elPresenterTimer = document.getElementById("presenter-timer");
+      const btnPresenterTimerToggle = document.getElementById("presenter-timer-toggle");
+      const btnPresenterTimerReset = document.getElementById("presenter-timer-reset");
+      const elPresenterClock = document.getElementById("presenter-clock");
+
+      const notesDrawer = document.getElementById("ss-notes-drawer");
+      const notesBody = document.getElementById("ss-notes-body");
+      const notesSlideLabel = document.getElementById("ss-notes-slide-label");
+      const btnNotesClose = document.getElementById("ss-notes-close");
+
+      const tocMenu = document.getElementById("ss-toc-menu");
+      const tocList = document.getElementById("ss-toc-list");
+      const btnTocClose = document.getElementById("ss-toc-close");
+
+      const helpOverlay = document.getElementById("ss-help-overlay");
+      const btnHelpClose = document.getElementById("ss-help-close");
+
+      const isPresenterMode = new URLSearchParams(window.location.search).get("presenter") === "1";
+      const SYNC_CHANNEL_NAME = "lectern-slideshow-sync";
+      const SYNC_STORAGE_KEY = "lectern-slideshow-sync-state";
+      const senderId = Math.random().toString(36).slice(2) + "-" + Date.now();
+      let syncChannel = null;
+      try {
+        if (typeof BroadcastChannel !== "undefined") {
+          syncChannel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+        }
+      } catch (_) {}
+      let presenterWindow = null;
+
+      let current = 0;
+      let inOverview = false;
+      let notesOpen = false;
+      let tocOpen = false;
+      let helpOpen = false;
+      let hudTimer = null;
+
+      function getSlideTitle(slideEl, idx) {
+        const heading = slideEl.querySelector(".lecture-doc-title, h1, h2, h3");
+        const raw = heading ? (heading.textContent || "").trim() : "";
+        return raw || ("スライド " + (idx + 1));
+      }
+
+      function getSlideNote(slideEl) {
+        return (slideEl.getAttribute("data-speaker-note") || "").trim();
+      }
+
+      const slideMeta = slides.map((s, idx) => ({
+        title: getSlideTitle(s, idx),
+        hasNote: getSlideNote(s).length > 0
+      }));
+
+      function parseHashIndex() {
+        const m = /^#(\d+)$/.exec(window.location.hash);
+        if (!m) return 0;
+        const n = parseInt(m[1], 10) - 1;
+        return Math.max(0, Math.min(slides.length - 1, n));
+      }
+
+      function updateScale() {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const scale = Math.min((vw - 24) / 1120, (vh - 24) / 630);
+        document.documentElement.style.setProperty("--slide-scale", String(Math.max(0.2, scale)));
+      }
+
+      function renderNotes() {
+        const note = getSlideNote(slides[current]);
+        const hasNote = note.length > 0;
+        if (elNotesDot) elNotesDot.hidden = !hasNote;
+        if (notesSlideLabel) {
+          notesSlideLabel.textContent = "— " + (current + 1) + " / " + slides.length + " " + slideMeta[current].title;
+        }
+        if (notesBody) {
+          notesBody.textContent = hasNote ? note : "このスライドにはスピーカーノートがありません。";
+          notesBody.classList.toggle("is-empty", !hasNote);
+        }
+      }
+
+      function renderToc() {
+        if (!tocList) return;
+        tocList.innerHTML = "";
+        slides.forEach((_, idx) => {
+          const item = document.createElement("button");
+          item.type = "button";
+          item.className = "ss-toc-item" + (idx === current ? " is-current" : "");
+          item.setAttribute("role", "option");
+          item.setAttribute("aria-selected", idx === current ? "true" : "false");
+
+          const num = document.createElement("span");
+          num.className = "ss-toc-num";
+          num.textContent = String(idx + 1);
+
+          const title = document.createElement("span");
+          title.className = "ss-toc-title";
+          title.textContent = slideMeta[idx].title;
+
+          item.appendChild(num);
+          item.appendChild(title);
+
+          if (slideMeta[idx].hasNote) {
+            const noteIcon = document.createElement("span");
+            noteIcon.className = "ss-toc-note";
+            noteIcon.textContent = "🗒";
+            noteIcon.title = "スピーカーノートあり";
+            item.appendChild(noteIcon);
+          }
+
+          item.addEventListener("click", () => {
+            setToc(false);
+            goTo(idx);
+          });
+          tocList.appendChild(item);
+        });
+      }
+
+      function setNotes(open) {
+        notesOpen = open;
+        if (notesDrawer) notesDrawer.hidden = !open;
+        if (btnNotes) btnNotes.classList.toggle("is-active-btn", open);
+        if (open) {
+          setToc(false);
+          renderNotes();
+          document.body.classList.remove("hud-hidden");
+        } else {
+          wakeHud();
+        }
+      }
+
+      function setToc(open) {
+        tocOpen = open;
+        if (tocMenu) tocMenu.hidden = !open;
+        if (elCounter) {
+          elCounter.setAttribute("aria-expanded", open ? "true" : "false");
+          elCounter.classList.toggle("is-active-btn", open);
+        }
+        if (open) {
+          setNotes(false);
+          setHelp(false);
+          renderToc();
+          document.body.classList.remove("hud-hidden");
+          const activeItem = tocList?.querySelector(".ss-toc-item.is-current");
+          activeItem?.scrollIntoView({ block: "nearest" });
+        } else {
+          wakeHud();
+        }
+      }
+
+      function setHelp(open) {
+        helpOpen = open;
+        if (helpOverlay) helpOverlay.hidden = !open;
+        if (btnHelp) btnHelp.classList.toggle("is-active-btn", open);
+        if (open) {
+          setToc(false);
+          document.body.classList.remove("hud-hidden");
+        } else {
+          wakeHud();
+        }
+      }
+
+      function broadcastSync(payload) {
+        if (syncChannel) {
+          try { syncChannel.postMessage(payload); } catch (_) {}
+        }
+        try {
+          localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify(payload));
+        } catch (_) {}
+        try {
+          if (presenterWindow && !presenterWindow.closed) {
+            presenterWindow.postMessage(payload, "*");
+          }
+        } catch (_) {}
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(payload, "*");
+          }
+        } catch (_) {}
+      }
+
+      function broadcastSlide(index) {
+        broadcastSync({
+          type: "slide-change",
+          index: index,
+          total: slides.length,
+          sender: senderId,
+          ts: Date.now()
+        });
+      }
+
+      function openPresenterWindow() {
+        if (isPresenterMode) return;
+        let targetUrl = "";
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set("presenter", "1");
+          url.hash = "#" + (current + 1);
+          targetUrl = url.toString();
+        } catch (_) {
+          const base = window.location.href.split("#")[0].split("?")[0];
+          targetUrl = base + "?presenter=1#" + (current + 1);
+        }
+        presenterWindow = window.open(
+          targetUrl,
+          "lectern-presenter-view",
+          "width=1280,height=800,resizable=yes,scrollbars=yes"
+        );
+        if (presenterWindow) {
+          try { presenterWindow.focus(); } catch (_) {}
+        }
+      }
+
+      function scalePresenterStage(stageEl) {
+        if (!stageEl) return;
+        const frame = stageEl.querySelector(".presenter-stage-frame");
+        if (!frame) return;
+        const w = Math.max(120, stageEl.clientWidth - 24);
+        const h = Math.max(80, stageEl.clientHeight - 24);
+        const scale = Math.max(0.12, Math.min(w / 1120, h / 630));
+        frame.style.transform = "scale(" + scale.toFixed(4) + ")";
+      }
+
+      function scalePresenterStages() {
+        scalePresenterStage(elPresenterCurrentStage);
+        scalePresenterStage(elPresenterNextStage);
+      }
+
+      function renderPresenterStage(stageEl, slideIdx) {
+        if (!stageEl) return;
+        stageEl.innerHTML = "";
+        if (slideIdx < 0 || slideIdx >= slides.length) {
+          const msg = document.createElement("div");
+          msg.className = "presenter-last-slide-msg";
+          msg.textContent = "最終スライド";
+          stageEl.appendChild(msg);
+          return;
+        }
+        const frame = document.createElement("div");
+        frame.className = "presenter-stage-frame";
+        const stageRoot = document.createElement("div");
+        stageRoot.className = "lecture-render-root presenter-stage-root";
+        const themeAttr = root.getAttribute("data-lecture-theme");
+        if (themeAttr) stageRoot.setAttribute("data-lecture-theme", themeAttr);
+        const clone = slides[slideIdx].cloneNode(true);
+        clone.classList.add("is-active");
+        stageRoot.appendChild(clone);
+        frame.appendChild(stageRoot);
+        stageEl.appendChild(frame);
+        scalePresenterStage(stageEl);
+      }
+
+      function renderPresenterView() {
+        if (elPresenterCounter) {
+          elPresenterCounter.textContent = (current + 1) + " / " + slides.length;
+        }
+        const atFirst = current <= 0;
+        const atLast = current >= slides.length - 1;
+        if (btnPresenterPrev) btnPresenterPrev.disabled = atFirst;
+        if (btnPresenterNext) btnPresenterNext.disabled = atLast;
+        if (elPresenterCurrentTitle) {
+          elPresenterCurrentTitle.textContent = (current + 1) + ". " + slideMeta[current].title;
+        }
+        if (elPresenterNextTitle) {
+          elPresenterNextTitle.textContent = atLast
+            ? "最終スライド"
+            : (current + 2) + ". " + slideMeta[current + 1].title;
+        }
+        renderPresenterStage(elPresenterCurrentStage, current);
+        renderPresenterStage(elPresenterNextStage, atLast ? -1 : current + 1);
+        if (elPresenterNotesBody) {
+          const note = getSlideNote(slides[current]);
+          const hasNote = note.length > 0;
+          elPresenterNotesBody.textContent = hasNote
+            ? note
+            : "このスライドにはスピーカーノートがありません。";
+          elPresenterNotesBody.classList.toggle("is-empty", !hasNote);
+        }
+        const targetHash = "#" + (current + 1);
+        if (window.location.hash !== targetHash) {
+          try { history.replaceState(null, "", targetHash); } catch (_) {}
+        }
+      }
+
+      function renderCurrent() {
+        if (isPresenterMode) {
+          renderPresenterView();
+          return;
+        }
+        slides.forEach((s, idx) => {
+          s.classList.toggle("is-active", idx === current);
+        });
+        if (elCounter) elCounter.textContent = (current + 1) + " / " + slides.length;
+        const atFirst = current <= 0;
+        const atLast = current >= slides.length - 1;
+        if (btnPrev) btnPrev.disabled = atFirst;
+        if (btnNext) btnNext.disabled = atLast;
+        if (btnEdgePrev) btnEdgePrev.disabled = atFirst;
+        if (btnEdgeNext) btnEdgeNext.disabled = atLast;
+        if (elProgress) {
+          const pct = slides.length <= 1 ? 100 : ((current + 1) / slides.length) * 100;
+          elProgress.style.width = pct.toFixed(1) + "%";
+        }
+        renderNotes();
+        const targetHash = "#" + (current + 1);
+        if (window.location.hash !== targetHash) {
+          try { history.replaceState(null, "", targetHash); } catch (_) {}
+        }
+      }
+
+      function goTo(index, shouldBroadcast) {
+        const nextIndex = Math.max(0, Math.min(slides.length - 1, index));
+        const changed = nextIndex !== current;
+        current = nextIndex;
+        if (!isPresenterMode && inOverview) setOverview(false);
+        renderCurrent();
+        const liveRegion = document.getElementById("slide-live-region");
+        if (liveRegion && slideMeta[current]) {
+          liveRegion.textContent = "スライド " + (current + 1) + " / " + slides.length + ": " + slideMeta[current].title;
+        }
+        if (shouldBroadcast !== false && changed) {
+          broadcastSlide(current);
+        }
+      }
+
+      function handleSyncMessage(data) {
+        if (!data || typeof data !== "object" || data.sender === senderId) return;
+        if (data.type === "slide-change" && typeof data.index === "number") {
+          goTo(data.index, false);
+        } else if (data.type === "sync-request" && !isPresenterMode) {
+          broadcastSlide(current);
+        }
+      }
+
+      if (syncChannel) {
+        syncChannel.onmessage = (event) => handleSyncMessage(event.data);
+      }
+      window.addEventListener("storage", (event) => {
+        if (event.key !== SYNC_STORAGE_KEY || !event.newValue) return;
+        try {
+          handleSyncMessage(JSON.parse(event.newValue));
+        } catch (_) {}
+      });
+      window.addEventListener("message", (event) => {
+        handleSyncMessage(event.data);
+      });
+
+      function setOverview(enable) {
+        if (inOverview === enable) return;
+        inOverview = enable;
+        document.body.classList.toggle("is-overview", enable);
+        if (btnOverview) {
+          btnOverview.textContent = enable ? "✕ 戻る" : "⊞ 一覧";
+          btnOverview.classList.toggle("is-active-btn", enable);
+        }
+
+        if (enable) {
+          setToc(false);
+          document.body.classList.remove("hud-hidden");
+          root.innerHTML = "";
+          slides.forEach((slideEl, idx) => {
+            const wrap = document.createElement("div");
+            wrap.className = "slide-thumb-wrap" + (idx === current ? " is-current" : "");
+            wrap.title = (idx + 1) + ". " + slideMeta[idx].title;
+
+            const stage = document.createElement("div");
+            stage.className = "slide-thumb-stage";
+            stage.appendChild(slideEl);
+
+            const caption = document.createElement("div");
+            caption.className = "slide-thumb-caption";
+
+            const badge = document.createElement("span");
+            badge.className = "slide-thumb-badge";
+            badge.textContent = String(idx + 1);
+
+            const title = document.createElement("span");
+            title.className = "slide-thumb-title";
+            title.textContent = slideMeta[idx].title;
+
+            caption.appendChild(badge);
+            caption.appendChild(title);
+
+            if (slideMeta[idx].hasNote) {
+              const noteDot = document.createElement("span");
+              noteDot.className = "slide-thumb-note-dot";
+              noteDot.textContent = "🗒";
+              noteDot.title = "スピーカーノートあり";
+              caption.appendChild(noteDot);
+            }
+
+            wrap.appendChild(stage);
+            wrap.appendChild(caption);
+            wrap.addEventListener("click", () => goTo(idx));
+            root.appendChild(wrap);
+          });
+        } else {
+          root.innerHTML = "";
+          slides.forEach((slideEl) => root.appendChild(slideEl));
+          updateScale();
+          renderCurrent();
+        }
+      }
+
+      function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      }
+
+      function wakeHud() {
+        document.body.classList.remove("hud-hidden");
+        if (hudTimer) clearTimeout(hudTimer);
+        if (!inOverview && !notesOpen && !tocOpen && !helpOpen) {
+          hudTimer = setTimeout(() => {
+            document.body.classList.add("hud-hidden");
+          }, 2600);
+        }
+      }
+
+      btnPrev?.addEventListener("click", () => goTo(current - 1));
+      btnNext?.addEventListener("click", () => goTo(current + 1));
+      btnEdgePrev?.addEventListener("click", () => goTo(current - 1));
+      btnEdgeNext?.addEventListener("click", () => goTo(current + 1));
+      btnOverview?.addEventListener("click", () => setOverview(!inOverview));
+      btnNotes?.addEventListener("click", () => setNotes(!notesOpen));
+      btnNotesClose?.addEventListener("click", () => setNotes(false));
+      btnPresenter?.addEventListener("click", openPresenterWindow);
+      elCounter?.addEventListener("click", () => setToc(!tocOpen));
+      btnTocClose?.addEventListener("click", () => setToc(false));
+      btnFullscreen?.addEventListener("click", toggleFullscreen);
+      btnHelp?.addEventListener("click", () => setHelp(!helpOpen));
+      btnHelpClose?.addEventListener("click", () => setHelp(false));
+
+      btnPresenterPrev?.addEventListener("click", () => goTo(current - 1));
+      btnPresenterNext?.addEventListener("click", () => goTo(current + 1));
+
+      // Lecture Elapsed Timer & Current Clock (Presenter Mode)
+      let timerRunning = false;
+      let timerElapsedMs = 0;
+      let timerStartedAt = 0;
+      let timerInterval = null;
+
+      function formatElapsed(ms) {
+        const totalSec = Math.max(0, Math.floor(ms / 1000));
+        const hrs = String(Math.floor(totalSec / 3600)).padStart(2, "0");
+        const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
+        const secs = String(totalSec % 60).padStart(2, "0");
+        return hrs + ":" + mins + ":" + secs;
+      }
+
+      function updateTimerDisplay() {
+        if (!elPresenterTimer) return;
+        const elapsed = timerRunning
+          ? timerElapsedMs + (Date.now() - timerStartedAt)
+          : timerElapsedMs;
+        elPresenterTimer.textContent = formatElapsed(elapsed);
+      }
+
+      function toggleTimer() {
+        if (timerRunning) {
+          timerElapsedMs += Date.now() - timerStartedAt;
+          timerRunning = false;
+          if (timerInterval) {
+            clearInterval(timerInterval);
+            timerInterval = null;
+          }
+          if (btnPresenterTimerToggle) {
+            btnPresenterTimerToggle.textContent = "▶ 開始";
+            btnPresenterTimerToggle.classList.remove("is-running");
+          }
+        } else {
+          timerStartedAt = Date.now();
+          timerRunning = true;
+          timerInterval = setInterval(updateTimerDisplay, 250);
+          if (btnPresenterTimerToggle) {
+            btnPresenterTimerToggle.textContent = "⏸ 一時停止";
+            btnPresenterTimerToggle.classList.add("is-running");
+          }
+        }
+        updateTimerDisplay();
+      }
+
+      function resetTimer() {
+        timerRunning = false;
+        timerElapsedMs = 0;
+        timerStartedAt = 0;
+        if (timerInterval) {
+          clearInterval(timerInterval);
+          timerInterval = null;
+        }
+        if (btnPresenterTimerToggle) {
+          btnPresenterTimerToggle.textContent = "▶ 開始";
+          btnPresenterTimerToggle.classList.remove("is-running");
+        }
+        updateTimerDisplay();
+      }
+
+      function updateClockDisplay() {
+        if (!elPresenterClock) return;
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        const ss = String(now.getSeconds()).padStart(2, "0");
+        elPresenterClock.textContent = hh + ":" + mm + ":" + ss;
+      }
+
+      btnPresenterTimerToggle?.addEventListener("click", toggleTimer);
+      btnPresenterTimerReset?.addEventListener("click", resetTimer);
+
+      helpOverlay?.addEventListener("click", (e) => {
+        if (e.target === helpOverlay) setHelp(false);
+      });
+
+      document.addEventListener("click", (e) => {
+        if (tocOpen && tocMenu && !tocMenu.contains(e.target) && e.target !== elCounter) {
+          setToc(false);
+        }
+      });
+
+      window.addEventListener("keydown", (e) => {
+        const target = e.target;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        const isInteractiveFocus =
+          target &&
+          (target.tagName === "A" || target.tagName === "BUTTON" || target.tagName === "SUMMARY");
+
+        if (!isPresenterMode) wakeHud();
+
+        if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
+          e.preventDefault();
+          setHelp(!helpOpen);
+          return;
+        }
+        if (e.key === "Escape") {
+          if (helpOpen) {
+            e.preventDefault();
+            setHelp(false);
+          } else if (tocOpen) {
+            e.preventDefault();
+            setToc(false);
+          } else if (inOverview) {
+            e.preventDefault();
+            setOverview(false);
+          } else if (notesOpen) {
+            e.preventDefault();
+            setNotes(false);
+          }
+          return;
+        }
+        if (helpOpen) return;
+
+        if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "PageDown") {
+          if (inOverview || tocOpen) return;
+          e.preventDefault();
+          goTo(current + 1);
+        } else if ((e.key === " " || e.key === "Enter") && !isInteractiveFocus) {
+          if (inOverview || tocOpen) return;
+          e.preventDefault();
+          goTo(current + 1);
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Backspace") {
+          if (inOverview || tocOpen) return;
+          e.preventDefault();
+          goTo(current - 1);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          goTo(0);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          goTo(slides.length - 1);
+        } else if (!isPresenterMode && (e.key.toLowerCase() === "o" || e.key.toLowerCase() === "g")) {
+          e.preventDefault();
+          setOverview(!inOverview);
+        } else if (!isPresenterMode && e.key.toLowerCase() === "t") {
+          e.preventDefault();
+          setToc(!tocOpen);
+        } else if (!isPresenterMode && e.key.toLowerCase() === "n") {
+          e.preventDefault();
+          setNotes(!notesOpen);
+        } else if (!isPresenterMode && e.key.toLowerCase() === "p" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          openPresenterWindow();
+        } else if (!isPresenterMode && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          toggleFullscreen();
+        }
+      });
+
+      // Touch swipe navigation
+      let touchStartX = null;
+      window.addEventListener("touchstart", (e) => {
+        if (e.touches.length === 1) touchStartX = e.touches[0].clientX;
+      }, { passive: true });
+      window.addEventListener("touchend", (e) => {
+        if (touchStartX === null || inOverview || tocOpen || helpOpen || isPresenterMode) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        touchStartX = null;
+        if (Math.abs(dx) > 48) {
+          goTo(dx < 0 ? current + 1 : current - 1);
+        }
+      }, { passive: true });
+
+      window.addEventListener("mousemove", () => {
+        if (!isPresenterMode) wakeHud();
+      }, { passive: true });
+      window.addEventListener("resize", () => {
+        if (isPresenterMode) {
+          scalePresenterStages();
+        } else {
+          updateScale();
+        }
+      });
+      document.addEventListener("fullscreenchange", updateScale);
+      window.addEventListener("hashchange", () => {
+        current = parseHashIndex();
+        if (!inOverview) renderCurrent();
+      });
+
+      current = parseHashIndex();
+      if (isPresenterMode) {
+        document.body.classList.add("is-presenter-mode");
+        if (presenterDashboard) presenterDashboard.hidden = false;
+        document.title = "[発表者ビュー] " + document.title;
+        updateTimerDisplay();
+        updateClockDisplay();
+        setInterval(updateClockDisplay, 1000);
+        renderCurrent();
+        requestAnimationFrame(scalePresenterStages);
+        broadcastSync({ type: "sync-request", sender: senderId, ts: Date.now() });
+      } else {
+        updateScale();
+        renderCurrent();
+        wakeHud();
+      }
+    })();
+  </script>
+</body>

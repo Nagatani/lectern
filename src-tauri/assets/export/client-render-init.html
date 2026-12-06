@@ -1,0 +1,100 @@
+
+  <script>
+    // Lectern: CLI 出力時のオフライン数式・図表描画（GUI 出力では描画済み HTML を埋め込むため不要）
+    (function () {
+      function mathSource(el) {
+        var attr = el.getAttribute("data-math");
+        if (attr !== null) return attr;
+        var text = (el.textContent || "").trim();
+        var m = /^\$\$([\s\S]*)\$\$$/.exec(text) || /^\$([\s\S]*)\$$/.exec(text);
+        return m ? m[1] : text;
+      }
+
+      function renderMath() {
+        if (typeof katex === "undefined") return;
+        document.querySelectorAll(".math-inline, .math-display").forEach(function (el) {
+          if (el.querySelector(".katex")) return;
+          try {
+            katex.render(mathSource(el), el, {
+              displayMode: el.classList.contains("math-display"),
+              throwOnError: false,
+            });
+          } catch (err) {
+            console.warn("KaTeX error:", err);
+          }
+        });
+      }
+
+      async function renderDiagrams() {
+        if (typeof mermaid === "undefined") return;
+        var blocks = Array.prototype.slice.call(document.querySelectorAll(".mermaid-container"));
+        blocks = blocks.filter(function (b) { return !b.querySelector("svg"); });
+        if (blocks.length === 0) return;
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: "base",
+          securityLevel: "strict",
+          flowchart: { htmlLabels: true, useMaxWidth: true, padding: 14 },
+          themeVariables: {
+            background: "#ffffff",
+            primaryColor: "#eff6ff",
+            primaryTextColor: "#1e293b",
+            primaryBorderColor: "#3b82f6",
+            lineColor: "#334155",
+            secondaryColor: "#f0fdf4",
+            secondaryTextColor: "#1e293b",
+            secondaryBorderColor: "#10b981",
+            tertiaryColor: "#faf5ff",
+            tertiaryTextColor: "#1e293b",
+            tertiaryBorderColor: "#8b5cf6",
+            nodeTextColor: "#1e293b",
+            textColor: "#1e293b",
+            mainBkg: "#eff6ff",
+            nodeBorder: "#3b82f6",
+            clusterBkg: "#f8fafc",
+            clusterBorder: "#94a3b8",
+            edgeLabelBackground: "#ffffff",
+            fontFamily: '-apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif',
+            fontSize: "14px",
+          },
+        });
+        // テーマ CSS（本文 14pt / 明朝体など）の影響で図形サイズの計測がずれないよう、隔離した領域で描画する
+        var sandbox = document.createElement("div");
+        sandbox.style.cssText =
+          "position:fixed;top:-9999px;left:-9999px;width:960px;visibility:hidden;pointer-events:none;background:#ffffff;color:#1e293b;font-size:14px;line-height:1.25;letter-spacing:normal;font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif;";
+        document.body.appendChild(sandbox);
+        for (var i = 0; i < blocks.length; i++) {
+          var block = blocks[i];
+          var pre = block.querySelector("pre.mermaid");
+          var code = block.getAttribute("data-mermaid") || (pre ? pre.textContent : "") || "";
+          try {
+            var result = await mermaid.render("lectern-mermaid-" + i, code, sandbox);
+            block.innerHTML = result.svg;
+          } catch (err) {
+            var errPre = document.createElement("pre");
+            errPre.style.cssText = "color:#ef4444;font-size:12px;white-space:pre-wrap;";
+            errPre.textContent = "Mermaid Syntax Error:\n" + String(err);
+            block.replaceChildren(errPre);
+          } finally {
+            sandbox.innerHTML = "";
+          }
+        }
+        sandbox.remove();
+      }
+
+      async function run() {
+        renderMath();
+        try {
+          await renderDiagrams();
+        } finally {
+          document.documentElement.setAttribute("data-lectern-rendered", "true");
+        }
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", run);
+      } else {
+        run();
+      }
+    })();
+  </script>

@@ -1,0 +1,640 @@
+/* Theme: Handout (講義レジュメ・角ゴ見出し＋明朝本文) */
+
+/* ドキュメントモードでは外側の背景・カード枠をなくし、白地ベースでゆったり読めるレイアウトにする */
+body.mode-document.theme-handout,
+.preview-viewport.mode-document:has(.lecture-render-root[data-lecture-theme="handout"]) {
+  background-color: #ffffff !important;
+}
+
+.preview-viewport.mode-document:has(.lecture-render-root[data-lecture-theme="handout"]) {
+  padding: 0 !important;
+}
+
+/* スライドモード時は16:9カードを区別しやすい控えめな背景を維持 */
+body.mode-slide.theme-handout,
+.preview-viewport.mode-slide:has(.lecture-render-root[data-lecture-theme="handout"]) {
+  background-color: #ececec;
+}
+
+body.mode-document .lecture-render-root[data-lecture-theme="handout"],
+.preview-viewport.mode-document .lecture-render-root[data-lecture-theme="handout"] {
+  max-width: 1200px !important;
+  margin: 0 auto !important;
+  padding: 56px clamp(24px, 5vw, 72px) 84px !important;
+  background-color: #ffffff !important;
+  color: #222222 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"],
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide {
+  font-size: 1.125rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", YuGothic, "ヒラギノ角ゴ ProN W3", "Hiragino Kaku Gothic ProN",
+    Arial, "メイリオ", Meiryo, sans-serif;
+  color: #222222 !important;
+  overflow-wrap: break-word;
+}
+
+/* スライドモード時は16:9枠内に綺麗に収まるようサイズと背景を最適化 */
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide {
+  font-size: 1rem;
+  background-color: #ffffff !important;
+  border-color: #dcdcdc !important;
+}
+
+@media print {
+  body.mode-document .lecture-render-root[data-lecture-theme="handout"] {
+    max-width: 100% !important;
+    padding: 0 !important;
+  }
+}
+
+.lecture-render-root[data-lecture-theme="handout"] span.smallcaps {
+  font-variant: small-caps;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] span.underline {
+  text-decoration: underline;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] div.column {
+  display: inline-block;
+  vertical-align: top;
+  width: 50%;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] hr {
+  height: 4px;
+  padding: 0;
+  margin: 3.5rem 0;
+  background-color: #e7e7e7;
+  border: 0 none;
+  background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAYAAAAECAYAAACtBE5DAAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAAyJpVFh0WE1MOmNvbS5hZG9iZS54bXAAAAAAADw/eHBhY2tldCBiZWdpbj0i77u/IiBpZD0iVzVNME1wQ2VoaUh6cmVTek5UY3prYzlkIj8+IDx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9IkFkb2JlIFhNUCBDb3JlIDUuMC1jMDYwIDYxLjEzNDc3NywgMjAxMC8wMi8xMi0xNzozMjowMCAgICAgICAgIj4gPHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4gPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvIiB4bWxuczp4bXBNTT0iaHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wL21tLyIgeG1sbnM6c3RSZWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9zVHlwZS9SZXNvdXJjZVJlZiMiIHhtcDpDcmVhdG9yVG9vbD0iQWRvYmUgUGhvdG9zaG9wIENTNSBNYWNpbnRvc2giIHhtcE1NOkluc3RhbmNlSUQ9InhtcC5paWQ6OENDRjNBN0E2NTZBMTFFMEI3QjRBODM4NzJDMjlGNDgiIHhtcE1NOkRvY3VtZW50SUQ9InhtcC5kaWQ6OENDRjNBN0I2NTZBMTFFMEI3QjRBODM4NzJDMjlGNDgiPiA8eG1wTU06RGVyaXZlZEZyb20gc3RSZWY6aW5zdGFuY2VJRD0ieG1wLmlpZDo4Q0NGM0E3ODY1NkExMUUwQjdCNEE4Mzg3MkMyOUY0OCIgc3RSZWY6ZG9jdW1lbnRJRD0ieG1wLmRpZDo4Q0NGM0E3OTY1NkExMUUwQjdCNEE4Mzg3MkMyOUY0OCIvPiA8L3JkZjpEZXNjcmlwdGlvbj4gPC9yZGY6UkRGPiA8L3g6eG1wbWV0YT4gPD94cGFja2V0IGVuZD0iciI/PqqezsUAAAAfSURBVHjaYmRABcYwBiM2QSA4y4hNEKYDQxAEAAIMAHNGAzhkPOlYAAAAAElFTkSuQmCC");
+}
+
+/* Mermaid図表内の <p> には干渉しないよう :not(.mermaid-container *) でスコープ化 */
+.lecture-render-root[data-lecture-theme="handout"] p:not(.mermaid-container *) {
+  font-family: "游明朝", YuMincho, "ヒラギノ明朝 ProN W3", "Hiragino Mincho ProN", "HG明朝E", "ＭＳ Ｐ明朝", "ＭＳ 明朝", serif !important;
+  margin-top: 1.05rem;
+  margin-bottom: 1.05rem;
+  line-height: 2.05;
+  letter-spacing: 0.045em;
+  text-wrap: pretty;
+  color: #222222 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] table:not(.mermaid-container *) {
+  font-family: "游明朝", YuMincho, "ヒラギノ明朝 ProN W3", "Hiragino Mincho ProN", "HG明朝E", "ＭＳ Ｐ明朝", "ＭＳ 明朝", serif !important;
+  margin-top: 1.6rem;
+  margin-bottom: 1.6rem;
+  line-height: 1.85;
+  letter-spacing: 0.03em;
+  color: #222222 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] strong {
+  text-decoration: none;
+  color: hsla(0, 75%, 50%, 1) !important;
+  font-weight: 700;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-doc-header {
+  border-bottom: none !important;
+  margin-bottom: 2.6rem;
+  padding-bottom: 0;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-doc-course {
+  text-align: center;
+  margin-bottom: 0.6rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .course-badge {
+  display: inline-block;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", YuGothic, "Hiragino Kaku Gothic ProN", sans-serif !important;
+  font-size: 0.9rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.08em;
+  color: #3f4756 !important;
+  background-color: #f1f3f6 !important;
+  border: 1px solid #d5dae2 !important;
+  border-radius: 4px !important;
+  padding: 3px 14px !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-doc-title {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", YuGothic, "ヒラギノ角ゴ ProN W3", "Hiragino Kaku Gothic ProN",
+    Arial, "メイリオ", Meiryo, sans-serif !important;
+  font-weight: normal !important;
+  font-size: 2.25rem !important;
+  line-height: 1.45;
+  color: #222222 !important;
+  letter-spacing: 0.06em;
+  text-wrap: balance;
+  margin: 0.5rem auto 0.8rem !important;
+  text-align: center;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-doc-subtitle {
+  font-weight: normal;
+  font-size: 1.5rem;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  color: #333333 !important;
+  text-align: center;
+  margin: 0.4rem auto 1rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-doc-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  color: #222222 !important;
+  margin-top: 1rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-doc-author {
+  font-size: 1.2rem;
+  font-weight: normal;
+  letter-spacing: 0.04em;
+  color: #222222 !important;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.16);
+  padding-bottom: 0.3rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-doc-date {
+  font-size: 1.05rem;
+  font-weight: normal;
+  letter-spacing: 0.04em;
+  color: #444444 !important;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.16);
+  padding-bottom: 0.3rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-doc-description {
+  margin-top: 1.5rem;
+  padding: 1.05rem 1.4rem;
+  background-color: #fafafa !important;
+  border: 1px solid #e2e5ea !important;
+  border-left: 4px solid #6b7280 !important;
+  border-radius: 4px !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .description-label {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", YuGothic, "Hiragino Kaku Gothic ProN", sans-serif !important;
+  font-size: 0.9rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.06em;
+  color: #555555 !important;
+  margin-bottom: 0.4rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .description-text {
+  font-family: "游明朝", YuMincho, "ヒラギノ明朝 ProN W3", "Hiragino Mincho ProN", serif !important;
+  font-size: 1.05rem !important;
+  line-height: 1.9 !important;
+  letter-spacing: 0.04em;
+  color: #222222 !important;
+  margin: 0 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] h1,
+.lecture-render-root[data-lecture-theme="handout"] h2,
+.lecture-render-root[data-lecture-theme="handout"] h3,
+.lecture-render-root[data-lecture-theme="handout"] h4,
+.lecture-render-root[data-lecture-theme="handout"] h5,
+.lecture-render-root[data-lecture-theme="handout"] h6 {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", YuGothic, "ヒラギノ角ゴ ProN W3", "Hiragino Kaku Gothic ProN",
+    Arial, "メイリオ", Meiryo, sans-serif !important;
+  font-weight: normal !important;
+  color: #222222 !important;
+  line-height: 1.45;
+  letter-spacing: 0.06em;
+  text-wrap: balance;
+  margin-top: 2.2rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] h1 {
+  font-size: 2rem !important;
+  margin: 2.6rem auto 1.4rem !important;
+  text-align: center;
+  border-bottom: none !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] h2 {
+  font-size: 1.6rem !important;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.22) !important;
+  margin: 2.6rem 0 1.15rem !important;
+  padding-bottom: 0.35rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] h3 {
+  font-size: 1.35rem !important;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.16) !important;
+  margin: 2rem 0 0.9rem !important;
+  padding-bottom: 0.25rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] h4 {
+  font-size: 1.2rem !important;
+  margin: 1.6rem 0 0.7rem !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] h5 {
+  font-size: 1.125rem !important;
+  margin: 1.3rem 0 0.6rem !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] h6 {
+  font-size: 1.05rem !important;
+  margin: 1.2rem 0 0.55rem !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] ul,
+.lecture-render-root[data-lecture-theme="handout"] ol {
+  font-family: "游明朝", YuMincho, "ヒラギノ明朝 ProN W3", "Hiragino Mincho ProN", "HG明朝E", "ＭＳ Ｐ明朝", "ＭＳ 明朝", serif !important;
+  line-height: 1.95;
+  letter-spacing: 0.04em;
+  margin-top: 1rem;
+  margin-bottom: 1.2rem;
+  padding-left: 2.1rem;
+  color: #222222 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] ul li,
+.lecture-render-root[data-lecture-theme="handout"] ol li {
+  font-family: "游明朝", YuMincho, "ヒラギノ明朝 ProN W3", "Hiragino Mincho ProN", "HG明朝E", "ＭＳ Ｐ明朝", "ＭＳ 明朝", serif !important;
+  padding-left: 0.45rem;
+  margin-bottom: 0.45rem;
+  color: #222222 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] ul ul,
+.lecture-render-root[data-lecture-theme="handout"] ol ul,
+.lecture-render-root[data-lecture-theme="handout"] ul ol,
+.lecture-render-root[data-lecture-theme="handout"] ol ol {
+  margin-top: 0.45rem;
+  margin-bottom: 0.45rem;
+  padding-left: 1.6rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] table:not(.mermaid-container *) {
+  border-collapse: collapse;
+  border: 1px solid rgba(0, 0, 0, 0.22) !important;
+  max-width: 100%;
+  width: 100% !important;
+  font-size: 1rem;
+  overflow: auto;
+  background-color: #ffffff !important;
+  color: #222222 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] table:not(.mermaid-container *) th {
+  text-align: center !important;
+  font-weight: 600 !important;
+  background-color: #f2f3f5 !important;
+  color: #171717 !important;
+  border: 1px solid rgba(0, 0, 0, 0.22) !important;
+  padding: 10px 14px !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] table:not(.mermaid-container *) tr,
+.lecture-render-root[data-lecture-theme="handout"] table:not(.mermaid-container *) td {
+  border: 1px solid rgba(0, 0, 0, 0.18) !important;
+  padding: 10px 14px !important;
+  color: #222222 !important;
+  background-color: #ffffff !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] a {
+  color: #2b6cb0 !important;
+}
+
+/* 引用・コールアウト枠（ダークモード時でも暗い背景にならず、黒文字がくっきり読めるように明示） */
+.lecture-render-root[data-lecture-theme="handout"] blockquote {
+  border-left: 4px solid #bbbbbb !important;
+  background-color: #f7f8fa !important;
+  padding: 1rem 1.4rem;
+  margin: 1.6rem 0;
+  color: #333333 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] blockquote * {
+  color: #333333 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .callout {
+  background-color: #ffffff !important;
+  color: #222222 !important;
+  border: 1px solid #d8dce3 !important;
+  border-left: 5px solid #3b82f6 !important;
+  padding: 1.1rem 1.45rem !important;
+  margin: 1.7rem 0 !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .callout-title {
+  color: #111827 !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", YuGothic, "Hiragino Kaku Gothic ProN", sans-serif !important;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.45rem;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .callout-note {
+  background-color: #f0f7ff !important;
+  border-left-color: #2563eb !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .callout-tip {
+  background-color: #f0fdf4 !important;
+  border-left-color: #059669 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .callout-important {
+  background-color: #faf5ff !important;
+  border-left-color: #7c3aed !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .callout-warning {
+  background-color: #fffbeb !important;
+  border-left-color: #d97706 !important;
+}
+
+/* インラインコードとコードブロックの可読性保証 */
+.lecture-render-root[data-lecture-theme="handout"] pre,
+.lecture-render-root[data-lecture-theme="handout"] code,
+.lecture-render-root[data-lecture-theme="handout"] var,
+.lecture-render-root[data-lecture-theme="handout"] samp,
+.lecture-render-root[data-lecture-theme="handout"] kbd,
+.lecture-render-root[data-lecture-theme="handout"] .mono {
+  font-family: "Ricty Diminished", "JetBrains Mono", "Consolas", "Courier New", Courier, Monaco, monospace !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] code:not(pre code) {
+  display: inline;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  border: 1px solid #d4d7dd !important;
+  background-color: #eceef2 !important;
+  color: #2c353d !important;
+  overflow-wrap: anywhere;
+  border-radius: 4px !important;
+  padding: 0.3em 0.4em 0.1em !important;
+  margin: 0 0.15em;
+  font-size: 1em !important;
+  line-height: 1.25 !important;
+  letter-spacing: 0 !important;
+  vertical-align: baseline;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .code-block-wrapper,
+.lecture-render-root[data-lecture-theme="handout"] div.sourceCode {
+  background-color: #ffffff !important;
+  border: 1px solid #d2d6dc !important;
+  margin-top: 1.6rem;
+  margin-bottom: 1.6rem;
+  border-radius: 6px !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .code-block-header {
+  background-color: #eff1f4 !important;
+  color: #333333 !important;
+  border-bottom: 1px solid #d2d6dc !important;
+  padding: 6px 16px !important;
+  font-size: 0.85rem !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .code-block-wrapper pre {
+  background-color: #ffffff !important;
+  color: #24292e !important;
+  padding: 16px 20px !important;
+  line-height: 1.65 !important;
+  letter-spacing: normal !important;
+  font-size: 1rem !important;
+}
+
+/* KaTeX 数式の組版崩れ防止 */
+.lecture-render-root[data-lecture-theme="handout"] .katex {
+  color: #111111 !important;
+  line-height: 1.2 !important;
+  letter-spacing: normal !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .math-display {
+  margin: 1.8rem 0 !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .lecture-columns {
+  gap: 28px !important;
+  margin: 1.6rem 0 !important;
+}
+
+/* Mermaid 図表のクリッピング・文字消え・背景暗転の完全防止 */
+.lecture-render-root[data-lecture-theme="handout"] .mermaid-container {
+  display: block !important;
+  text-align: center !important;
+  background-color: #ffffff !important;
+  color: #1e293b !important;
+  border: 1px solid #d4d4d8 !important;
+  border-radius: 6px !important;
+  margin: 1.8rem 0 !important;
+  padding: 20px !important;
+  font-size: 1rem !important;
+  line-height: 1.3 !important;
+  letter-spacing: normal !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .mermaid-container svg {
+  display: inline-block !important;
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .mermaid-container p,
+.lecture-render-root[data-lecture-theme="handout"] .mermaid-container span,
+.lecture-render-root[data-lecture-theme="handout"] .mermaid-container div {
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  line-height: 1.25 !important;
+  letter-spacing: normal !important;
+  color: #1e293b !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] .slide-footer {
+  color: #555555 !important;
+  border-top-color: #cccccc !important;
+}
+
+.lecture-render-root[data-lecture-theme="handout"] input.task-list-checkbox {
+  --cb-size: 1.32em;
+  --cb-radius: 0.24em;
+  --cb-border: #4b5563;
+  --cb-bg: #ffffff;
+  --cb-checked-bg: #2c4a70;
+  --cb-check-color: #ffffff;
+}
+
+/* Slide Mode (16:9) Optimization for Handout */
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide {
+  padding: 34px 48px 26px;
+  font-size: 1rem;
+  line-height: 1.6;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide > :first-child {
+  margin-top: 0 !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .lecture-doc-header {
+  margin-bottom: 1rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .lecture-doc-title {
+  font-size: 1.9rem !important;
+  line-height: 1.32 !important;
+  margin: 0.3rem auto 0.45rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .lecture-doc-subtitle {
+  font-size: 1.25rem !important;
+  margin: 0.2rem auto 0.55rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .lecture-doc-meta {
+  margin-top: 0.55rem !important;
+  gap: 0.25rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .lecture-doc-description {
+  margin-top: 0.75rem !important;
+  padding: 0.65rem 1rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .description-text {
+  font-size: 0.95rem !important;
+  line-height: 1.55 !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide h1 {
+  font-size: 1.75rem !important;
+  line-height: 1.3 !important;
+  margin: 0 auto 0.65rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide h2 {
+  font-size: 1.4rem !important;
+  line-height: 1.35 !important;
+  margin: 0.45rem 0 0.5rem !important;
+  padding-bottom: 0.2rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide h3 {
+  font-size: 1.2rem !important;
+  line-height: 1.35 !important;
+  margin: 0.4rem 0 0.35rem !important;
+  padding-bottom: 0.15rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide h4,
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide h5,
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide h6 {
+  margin: 0.35rem 0 0.25rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide p:not(.mermaid-container *) {
+  margin-top: 0.45rem !important;
+  margin-bottom: 0.45rem !important;
+  line-height: 1.65 !important;
+  letter-spacing: 0.03em !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide ul,
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide ol {
+  margin-top: 0.4rem !important;
+  margin-bottom: 0.55rem !important;
+  line-height: 1.6 !important;
+  padding-left: 1.65rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide ul li,
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide ol li {
+  margin-bottom: 0.26rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide table:not(.mermaid-container *) {
+  margin-top: 0.55rem !important;
+  margin-bottom: 0.55rem !important;
+  font-size: 0.95rem !important;
+  line-height: 1.45 !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide table:not(.mermaid-container *) th,
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide table:not(.mermaid-container *) td {
+  padding: 6px 10px !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .code-block-wrapper,
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide div.sourceCode {
+  margin-top: 0.55rem !important;
+  margin-bottom: 0.55rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .code-block-header {
+  padding: 4px 12px !important;
+  font-size: 0.8rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .code-block-wrapper pre {
+  padding: 10px 14px !important;
+  font-size: 0.9rem !important;
+  line-height: 1.5 !important;
+  max-height: 300px;
+  overflow: auto;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .mermaid-container {
+  margin: 0.6rem 0 !important;
+  padding: 10px 14px !important;
+  max-height: 320px;
+  overflow: auto;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .mermaid-container svg {
+  max-height: 290px !important;
+  width: auto !important;
+  max-width: 100% !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide img {
+  max-height: 330px !important;
+  width: auto !important;
+  max-width: 100% !important;
+  object-fit: contain;
+  display: block;
+  margin: 0.45rem auto;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .callout {
+  margin: 0.55rem 0 !important;
+  padding: 0.65rem 1rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide blockquote {
+  margin: 0.55rem 0 !important;
+  padding: 0.6rem 1rem !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .math-display {
+  margin: 0.6rem 0 !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide .lecture-columns {
+  gap: 20px !important;
+  margin: 0.55rem 0 !important;
+}
+.lecture-render-root[data-lecture-theme="handout"] .lecture-slide hr {
+  margin: 0.9rem 0 !important;
+}
+/* Document Auto-ToC palette for Handout */
+body.theme-handout {
+  --doc-toc-bg: rgba(255, 255, 255, 0.96);
+  --doc-toc-header-bg: #f2f3f5;
+  --doc-toc-border: #d4d7dd;
+  --doc-toc-text: #222222;
+  --doc-toc-text-h1: #171717;
+  --doc-toc-text-muted: #555555;
+  --doc-toc-hover-bg: #f1f3f6;
+  --doc-toc-hover-text: #2c4a70;
+  --doc-toc-accent: #2c4a70;
+  --doc-toc-accent-text: #ffffff;
+  --doc-toc-shadow: 0 8px 24px rgba(0, 0, 0, 0.09);
+  --doc-toc-font: -apple-system, BlinkMacSystemFont, "Helvetica Neue", YuGothic, "ヒラギノ角ゴ ProN W3", "Hiragino Kaku Gothic ProN", sans-serif;
+}
+@media print {
+  .lecture-render-root[data-lecture-theme="handout"] .lecture-slide {
+    background-color: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: hidden !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

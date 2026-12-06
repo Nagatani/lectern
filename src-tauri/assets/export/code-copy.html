@@ -1,0 +1,95 @@
+
+  <script>
+    // コードブロックのワンクリックコピー（Invoker Commands + クリックフォールバック + file:// 対応）
+    (function () {
+      const timers = new WeakMap();
+      let lastAnnouncement = "";
+
+      function legacyCopy(text) {
+        const prevFocus = document.activeElement;
+        const field = document.createElement("textarea");
+        field.value = text;
+        field.setAttribute("readonly", "");
+        field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+        document.body.appendChild(field);
+        field.select();
+        try {
+          return document.execCommand("copy");
+        } catch (_) {
+          return false;
+        } finally {
+          field.remove();
+          if (prevFocus && typeof prevFocus.focus === "function") {
+            prevFocus.focus({ preventScroll: true });
+          }
+        }
+      }
+
+      function reportCopy(button, ok) {
+        const wrap = button.closest(".code-copy-wrap");
+        const status = wrap ? wrap.querySelector(".code-copy-status") : null;
+        clearTimeout(timers.get(button));
+        button.removeAttribute("data-copied");
+        button.removeAttribute("data-failed");
+        let msg = ok ? "コピーしました" : "コピー失敗";
+        if (msg === lastAnnouncement) msg += "\u00A0";
+        lastAnnouncement = msg;
+        if (status) status.textContent = "";
+        void button.offsetWidth;
+        button.setAttribute(ok ? "data-copied" : "data-failed", "");
+        button.textContent = ok ? "✓ コピー済" : "失敗";
+        requestAnimationFrame(function () {
+          if (status) status.textContent = msg;
+        });
+        timers.set(
+          button,
+          setTimeout(function () {
+            button.removeAttribute("data-copied");
+            button.removeAttribute("data-failed");
+            button.textContent = "コピー";
+            if (status) status.textContent = "";
+          }, 2000)
+        );
+      }
+
+      async function copyTarget(button, target) {
+        const text = (target.innerText || target.textContent || "").replace(/\n$/, "");
+        if (!text) return;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            await navigator.clipboard.writeText(text);
+          } else if (!legacyCopy(text)) {
+            throw new Error("Copy failed");
+          }
+          reportCopy(button, true);
+        } catch (_) {
+          if (legacyCopy(text)) {
+            reportCopy(button, true);
+          } else {
+            reportCopy(button, false);
+          }
+        }
+      }
+
+      if ("CommandEvent" in window) {
+        document.addEventListener(
+          "command",
+          function (event) {
+            if (event.command === "--copy" && event.source && event.target) {
+              void copyTarget(event.source, event.target);
+            }
+          },
+          true
+        );
+      } else {
+        document.addEventListener("click", function (event) {
+          if (event.defaultPrevented) return;
+          const btn = event.target && event.target.closest ? event.target.closest('button[command="--copy"]') : null;
+          if (!btn) return;
+          const targetId = btn.getAttribute("commandfor");
+          const target = targetId ? document.getElementById(targetId) : null;
+          if (target) void copyTarget(btn, target);
+        });
+      }
+    })();
+  </script>

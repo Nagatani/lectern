@@ -1,0 +1,27 @@
+
+        @page {
+          size: A4 portrait;
+          margin: 16mm 18mm;
+        }
+        body.mode-document .lecture-render-root {
+          max-width: 840px;
+          margin: 32px auto;
+          background: #ffffff;
+          color: #17202a;
+          padding: 44px 52px;
+          border-radius: 10px;
+          box-shadow: 0 6px 22px rgba(0,0,0,0.06);
+        }
+        @media print {
+          body.mode-document {
+            background: #ffffff;
+          }
+          body.mode-document .lecture-render-root {
+            max-width: 100%;
+            margin: 0;
+            padding: 0;
+            box-shadow: none;
+            border: none;
+          }
+        }
+        

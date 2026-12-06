@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="@@doc_lang@@">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>@@title@@</title>
+  <link rel="icon" type="image/svg+xml" href="@@favicon_data_uri@@" />
+  <style id="katex-standalone-css">
+@@katex_inlined_css@@
+  </style>
+  <style id="lectern-base-css">
+    * { box-sizing: border-box; }
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+    .skip-link:focus-visible {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      z-index: 9999;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: #0f172a;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 700;
+      text-decoration: none;
+      outline: 3px solid #2563eb;
+      outline-offset: 2px;
+    }
+    :where(a:any-link, button, summary, [tabindex="-1"]):focus-visible {
+      outline: 3px solid #2563eb;
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto !important; }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+    @media print {
+      .skip-link { display: none !important; }
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Segoe UI", sans-serif;
+      background: #f1f5f9;
+      color: #17202a;
+      line-height: 1.7;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .lecture-doc-header {
+      border-bottom: 2px solid #2563eb;
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }
+    .lecture-doc-course {
+      margin-bottom: 8px;
+    }
+    .course-badge {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+    }
+    .lecture-doc-title {
+      font-size: 28px;
+      font-weight: 800;
+      margin: 0 0 6px 0;
+      color: #0f172a;
+    }
+    .lecture-doc-meta {
+      display: flex;
+      gap: 16px;
+      font-size: 13px;
+      color: #64748b;
+    }
+    .lecture-doc-description {
+      margin-top: 14px;
+      padding: 10px 14px;
+      background: #f8fafc;
+      border-left: 3px solid #64748b;
+      border-radius: 0 6px 6px 0;
+    }
+    .description-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #475569;
+      margin-bottom: 2px;
+    }
+    .description-text {
+      margin: 0 !important;
+      font-size: 13.5px !important;
+      line-height: 1.6 !important;
+      color: #334155 !important;
+    }
+    h1 { font-size: 1.8rem; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.25em; margin-top: 0.5em; }
+    h2 { font-size: 1.4rem; color: #2563eb; margin-top: 0.9em; }
+    h3 { font-size: 1.15rem; margin-top: 0.8em; }
+    img { max-width: 100% !important; height: auto !important; border-radius: 4px; box-sizing: border-box; }
+    figure { max-width: 100%; margin: 1.2rem 0; }
+    code:not(pre code) {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: #eef2f9;
+      padding: 0.1em 0.4em;
+      border-radius: 4px;
+      font-size: 0.95em;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+    }
+    .code-block-wrapper {
+      margin: 14px 0;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid #cbd5e1;
+      break-inside: avoid;
+    }
+    .code-block-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #1e293b;
+      color: #94a3b8;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 12px;
+      text-transform: uppercase;
+    }
+    .code-block-lang {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .code-copy-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      text-transform: none;
+    }
+    .code-copy-status {
+      font-size: 11px;
+      font-weight: 600;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+      white-space: nowrap;
+    }
+    .code-copy-wrap:has(.code-copy-btn[data-copied]) .code-copy-status,
+    .code-copy-wrap:has(.code-copy-btn[data-failed]) .code-copy-status {
+      opacity: 1;
+    }
+    .code-copy-btn {
+      min-inline-size: 24px;
+      min-block-size: 24px;
+      padding: 2px 9px;
+      border-radius: 5px;
+      border: 1px solid currentColor;
+      background: transparent;
+      color: inherit;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.2;
+      cursor: pointer;
+      opacity: 0.82;
+      transition: opacity 0.15s ease, background-color 0.15s ease;
+    }
+    .code-copy-btn:hover,
+    .code-copy-btn:focus-visible {
+      opacity: 1;
+      background: rgba(128, 128, 128, 0.18);
+    }
+    .code-copy-btn[data-copied] {
+      opacity: 1;
+    }
+    @media print {
+      .code-copy-wrap {
+        display: none !important;
+      }
+    }
+    .code-block-wrapper pre {
+      margin: 0 !important;
+      padding: 12px 16px !important;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    .callout {
+      border-left: 4px solid #2563eb;
+      background: #f8fafc;
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 14px 0;
+      break-inside: avoid;
+    }
+    .callout-title { font-weight: 700; margin-bottom: 4px; }
+    .callout-note { border-left-color: #3b82f6; background: #eff6ff; }
+    .callout-tip { border-left-color: #10b981; background: #ecfdf5; }
+    .callout-important { border-left-color: #8b5cf6; background: #f5f3ff; }
+    .callout-warning { border-left-color: #f59e0b; background: #fffbeb; }
+    .lecture-columns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      align-items: start;
+      margin: 14px 0;
+    }
+    .lecture-columns > * {
+      min-width: 0;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 0.94rem; }
+    th, td { border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; }
+    th { background: #f1f5f9; font-weight: 700; }
+    .math-display { margin: 14px 0; text-align: center; overflow-x: auto; }
+    /* Task List Interactive Checkboxes (Theme-aware custom styling) */
+    .lecture-render-root ul:has(> li > input.task-list-checkbox) {
+      padding-left: 0.4rem !important;
+    }
+    .lecture-render-root li:has(> input.task-list-checkbox) {
+      list-style: none !important;
+      padding-left: 0 !important;
+      margin-bottom: 0.55rem;
+    }
+    .lecture-render-root input.task-list-checkbox {
+      --cb-size: 1.3em;
+      --cb-icon-size: 0.8em;
+      --cb-radius: 0.28em;
+      --cb-border: #64748b;
+      --cb-bg: #ffffff;
+      --cb-checked-bg: #2563eb;
+      --cb-check-color: #ffffff;
+      --cb-icon-check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'></polyline></svg>");
+      appearance: none;
+      -webkit-appearance: none;
+      display: inline-grid;
+      place-content: center;
+      inline-size: var(--cb-size);
+      block-size: var(--cb-size);
+      margin: 0 0.55em 0 0;
+      vertical-align: -0.22em;
+      border: 2px solid var(--cb-border);
+      border-radius: var(--cb-radius);
+      background-color: var(--cb-bg);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+    .lecture-render-root input.task-list-checkbox::before {
+      content: "";
+      inline-size: var(--cb-icon-size);
+      block-size: var(--cb-icon-size);
+      background-color: var(--cb-check-color);
+      -webkit-mask: var(--cb-icon-check) no-repeat center / contain;
+      mask: var(--cb-icon-check) no-repeat center / contain;
+      transform: scale(0);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .lecture-render-root input.task-list-checkbox::before {
+        transition: transform 140ms ease;
+      }
+    }
+    @media (forced-colors: active) {
+      .lecture-render-root input.task-list-checkbox::before {
+        background-color: CanvasText;
+      }
+    }
+    .lecture-render-root input.task-list-checkbox:checked {
+      background-color: var(--cb-checked-bg);
+      border-color: var(--cb-checked-bg);
+    }
+    .lecture-render-root input.task-list-checkbox:checked::before {
+      transform: scale(1);
+    }
+    .lecture-render-root input.task-list-checkbox:focus-visible {
+      outline: 2.5px solid var(--cb-checked-bg);
+      outline-offset: 2px;
+    }
+    .lecture-render-root li:has(> input.task-list-checkbox:checked) {
+      opacity: 0.72;
+    }
+    .mermaid-container {
+      margin: 16px 0;
+      display: block;
+      text-align: center;
+      padding: 16px;
+      background: #ffffff;
+      color: #1e293b;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      break-inside: avoid;
+      font-size: 15px;
+      line-height: 1.3;
+      letter-spacing: normal;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    }
+    .mermaid-container svg {
+      display: inline-block;
+      max-width: 100%;
+      height: auto;
+    }
+    .mermaid-container p,
+    .mermaid-container span,
+    .mermaid-container div {
+      margin: 0 !important;
+      padding: 0 !important;
+      line-height: 1.25 !important;
+      letter-spacing: normal !important;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif !important;
+      color: #1e293b !important;
+    }
+    .slide-footer {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: #64748b;
+    }
+    .lecture-slide.lecture-title-slide .lecture-doc-header {
+      margin: auto 0 !important;
+      padding-bottom: 0;
+      border-bottom: none !important;
+    }
+    .lecture-page-break {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 24px 0;
+      height: 1px;
+      border: 0;
+      border-top: 1.5px dashed #cbd5e1;
+      color: #94a3b8;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      user-select: none;
+    }
+    .lecture-page-break::after {
+      content: "ページ区切り";
+      background: #ffffff;
+      padding: 0 10px;
+      border-radius: 999px;
+    }
+    @media print {
+      .lecture-page-break {
+        page-break-after: always;
+        break-after: page;
+        height: 0;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        overflow: hidden;
+      }
+      .lecture-page-break::after {
+        display: none;
+        content: none;
+      }
+    }
+    @@page_css@@
+    @@doc_toc_css@@
+  </style>
+  <style id="lectern-theme-css">
+@@custom_theme_style@@
+  </style>
+</head>
+<body class="mode-@@mode@@ theme-@@theme_id@@" data-lecture-theme="@@theme_id@@">
+  <a href="#main-content" class="skip-link visually-hidden">本文へスキップ</a>
+  <main id="main-content" tabindex="-1">
+    <article class="lecture-render-root" data-lecture-theme="@@theme_id@@">
+      @@body_content@@
+    </article>
+  </main>@@slide_live_region@@@@doc_toc_markup_and_script@@@@code_copy_script@@
+  <script>
+    // スライドモード時に単体HTMLファイル上でキーボード矢印キー (← / →) でスライド送りできるオフラインスクリプト
+    (function () {
+      if (!document.body.classList.contains("mode-slide")) return;
+      const slides = Array.from(document.querySelectorAll(".lecture-slide"));
+      const liveRegion = document.getElementById("slide-live-region");
+      if (slides.length <= 1) return;
+      let current = 0;
+      function announceSlide(idx) {
+        if (!liveRegion || !slides[idx]) return;
+        const h = slides[idx].querySelector("h1, h2, h3");
+        const headingText = h ? (h.textContent || "").trim() : "";
+        liveRegion.textContent = "スライド " + (idx + 1) + " / " + slides.length + (headingText ? ": " + headingText : "");
+      }
+      window.addEventListener("keydown", function (e) {
+        const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const behavior = reduceMotion ? "auto" : "smooth";
+        if (e.key === "ArrowRight" || e.key === "PageDown") {
+          e.preventDefault();
+          current = Math.min(slides.length - 1, current + 1);
+          slides[current].scrollIntoView({ behavior: behavior, block: "center" });
+          announceSlide(current);
+        } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+          e.preventDefault();
+          current = Math.max(0, current - 1);
+          slides[current].scrollIntoView({ behavior: behavior, block: "center" });
+          announceSlide(current);
+        }
+      });
+    })();
+  </script>@@client_render_scripts@@
+</body>
+</html>

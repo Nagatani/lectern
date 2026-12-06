@@ -1,0 +1,142 @@
+
+        /* Document Auto-ToC (default ON; disable with Frontmatter `toc: false`, theme-aware via --doc-toc-* custom properties) */
+        body {
+          --doc-toc-bg: rgba(255, 255, 255, 0.96);
+          --doc-toc-header-bg: #f8fafc;
+          --doc-toc-border: #cbd5e1;
+          --doc-toc-text: #1e293b;
+          --doc-toc-text-h1: #0f172a;
+          --doc-toc-text-muted: #64748b;
+          --doc-toc-hover-bg: #eff6ff;
+          --doc-toc-hover-text: #1d4ed8;
+          --doc-toc-accent: #2563eb;
+          --doc-toc-accent-text: #ffffff;
+          --doc-toc-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+          --doc-toc-font: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+        }
+        .doc-toc-toggle {
+          position: fixed;
+          top: 18px;
+          right: 20px;
+          z-index: 9990;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 7px 14px;
+          border-radius: 999px;
+          border: 1px solid var(--doc-toc-border);
+          background: var(--doc-toc-bg);
+          color: var(--doc-toc-text);
+          font-family: var(--doc-toc-font);
+          font-size: 0.85rem;
+          font-weight: 600;
+          cursor: pointer;
+          box-shadow: var(--doc-toc-shadow);
+          backdrop-filter: blur(8px);
+          -webkit-backdrop-filter: blur(8px);
+          transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+        }
+        .doc-toc-toggle[hidden] {
+          display: none !important;
+        }
+        .doc-toc-toggle:hover {
+          background: var(--doc-toc-hover-bg);
+          border-color: var(--doc-toc-accent);
+          color: var(--doc-toc-hover-text);
+          transform: translateY(-1px);
+        }
+        .doc-toc-toggle.is-open {
+          background: var(--doc-toc-accent);
+          border-color: var(--doc-toc-accent);
+          color: var(--doc-toc-accent-text);
+        }
+        .doc-toc-drawer {
+          position: fixed;
+          top: 62px;
+          right: 20px;
+          z-index: 9991;
+          width: min(310px, calc(100vw - 40px));
+          max-height: calc(100vh - 86px);
+          display: flex;
+          flex-direction: column;
+          border-radius: 10px;
+          background: var(--doc-toc-bg);
+          color: var(--doc-toc-text);
+          border: 1px solid var(--doc-toc-border);
+          box-shadow: var(--doc-toc-shadow);
+          backdrop-filter: blur(12px);
+          -webkit-backdrop-filter: blur(12px);
+          font-family: var(--doc-toc-font);
+          overflow: hidden;
+        }
+        .doc-toc-drawer[hidden] {
+          display: none !important;
+        }
+        .doc-toc-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 10px 14px;
+          background: var(--doc-toc-header-bg);
+          border-bottom: 1px solid var(--doc-toc-border);
+          font-size: 0.85rem;
+          font-weight: 700;
+          color: var(--doc-toc-text-h1);
+        }
+        .doc-toc-close {
+          border: none;
+          background: transparent;
+          color: var(--doc-toc-text-muted);
+          font-size: 0.9rem;
+          cursor: pointer;
+          padding: 2px 7px;
+          border-radius: 6px;
+        }
+        .doc-toc-close:hover {
+          background: var(--doc-toc-hover-bg);
+          color: var(--doc-toc-hover-text);
+        }
+        .doc-toc-list {
+          overflow-y: auto;
+          padding: 8px;
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+        }
+        .doc-toc-item {
+          display: block;
+          text-decoration: none;
+          color: var(--doc-toc-text);
+          font-size: 0.85rem;
+          line-height: 1.5;
+          padding: 6px 10px;
+          border-radius: 6px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          transition: background-color 0.12s ease, color 0.12s ease;
+        }
+        .doc-toc-item:hover {
+          background: var(--doc-toc-hover-bg);
+          color: var(--doc-toc-hover-text);
+        }
+        .doc-toc-item.doc-toc-h1 {
+          font-weight: 700;
+          color: var(--doc-toc-text-h1);
+        }
+        .doc-toc-item.doc-toc-h2 {
+          padding-left: 20px;
+          color: var(--doc-toc-text);
+        }
+        .doc-toc-item.doc-toc-h3 {
+          padding-left: 32px;
+          font-size: 0.8rem;
+          color: var(--doc-toc-text-muted);
+        }
+        @media print {
+          .doc-toc-toggle,
+          .doc-toc-drawer {
+            display: none !important;
+          }
+        }
+        

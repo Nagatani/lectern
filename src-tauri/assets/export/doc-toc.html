@@ -1,0 +1,97 @@
+
+  <button type="button" id="doc-toc-toggle" class="doc-toc-toggle" hidden aria-expanded="false" aria-controls="doc-toc-drawer" title="目次を開閉 (M)">☰ 目次</button>
+  <aside id="doc-toc-drawer" class="doc-toc-drawer" hidden aria-label="目次">
+    <div class="doc-toc-header">
+      <span>📑 目次</span>
+      <button type="button" id="doc-toc-close" class="doc-toc-close" aria-label="目次を閉じる">✕</button>
+    </div>
+    <nav id="doc-toc-list" class="doc-toc-list" aria-label="目次リンク"></nav>
+  </aside>
+  <script>
+    // ドキュメントモード用オフライン自動目次 (H1–H3, M キー / ボタン開閉, Esc で閉じる)
+    (function () {
+      const root = document.querySelector(".lecture-render-root");
+      const toggleBtn = document.getElementById("doc-toc-toggle");
+      const drawer = document.getElementById("doc-toc-drawer");
+      const closeBtn = document.getElementById("doc-toc-close");
+      const list = document.getElementById("doc-toc-list");
+      if (!root || !toggleBtn || !drawer || !list) return;
+
+      const headings = Array.from(root.querySelectorAll("h1, h2, h3")).filter(function (el) {
+        return (el.textContent || "").trim().length > 0;
+      });
+      if (headings.length < 2) return;
+
+      let isOpen = false;
+      function setOpen(open) {
+        isOpen = open;
+        drawer.hidden = !open;
+        toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        toggleBtn.classList.toggle("is-open", open);
+      }
+
+      headings.forEach(function (heading, idx) {
+        if (!heading.id) {
+          heading.id = "doc-heading-" + (idx + 1);
+        }
+        const level = heading.tagName.toLowerCase();
+        const link = document.createElement("a");
+        link.className = "doc-toc-item doc-toc-" + level;
+        link.href = "#" + heading.id;
+        link.textContent = (heading.textContent || "").trim();
+        link.addEventListener("click", function (e) {
+          e.preventDefault();
+          const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          heading.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+          heading.setAttribute("tabindex", "-1");
+          heading.focus({ preventScroll: true });
+          try {
+            history.replaceState(null, "", "#" + heading.id);
+          } catch (_) {}
+          if (window.innerWidth < 1100) {
+            setOpen(false);
+          }
+        });
+        list.appendChild(link);
+      });
+
+      toggleBtn.hidden = false;
+      toggleBtn.addEventListener("click", function () {
+        setOpen(!isOpen);
+      });
+      if (closeBtn) {
+        closeBtn.addEventListener("click", function () {
+          setOpen(false);
+        });
+      }
+      document.addEventListener("click", function (e) {
+        if (isOpen && !drawer.contains(e.target) && e.target !== toggleBtn && !toggleBtn.contains(e.target)) {
+          setOpen(false);
+        }
+      });
+      window.addEventListener("keydown", function (e) {
+        const target = e.target;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (e.key === "Escape" && isOpen) {
+          e.preventDefault();
+          setOpen(false);
+        } else if (
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          e.key.toLowerCase() === "m"
+        ) {
+          e.preventDefault();
+          setOpen(!isOpen);
+        }
+      });
+    })();
+  </script>
