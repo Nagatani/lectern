@@ -8,6 +8,7 @@
  */
 
 import type { KeyValueStore } from "./export-history";
+import type { RenderMode } from "./render-mode";
 
 export const SESSION_STORAGE_KEY = "lectern-session";
 export const BACKUP_STORAGE_KEY = "lectern-unsaved-backups";
@@ -20,6 +21,8 @@ export interface SessionTab {
   selectionEnd: number;
   scrollTop: number;
   slideIndex: number;
+  /** 手動で選んだ表示モード（未選択なら省略） */
+  mode?: RenderMode;
 }
 
 export interface SessionState {
@@ -59,6 +62,7 @@ export function parseSession(raw: string | null): SessionState | null {
         selectionEnd: toNonNegativeInt(r.selectionEnd),
         scrollTop: toNonNegativeInt(r.scrollTop),
         slideIndex: toNonNegativeInt(r.slideIndex),
+        ...(r.mode === "document" || r.mode === "slide" ? { mode: r.mode } : {}),
       });
     }
     return {

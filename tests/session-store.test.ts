@@ -45,6 +45,19 @@ test("session round-trips and sanitizes positions", () => {
     tabs: [{ filePath: "/w/b.md", selectionStart: 0, selectionEnd: 0, scrollTop: 0, slideIndex: 0 }],
     activePath: null,
   });
+  assert.deepEqual(
+    parseSession(
+      JSON.stringify({
+        workspacePath: "/w",
+        tabs: [
+          { filePath: "/w/c.md", mode: "slide" },
+          { filePath: "/w/d.md", mode: "x" },
+        ],
+      })
+    )
+      ?.tabs.map((t) => t.mode),
+    ["slide", undefined]
+  );
   assert.equal(parseSession("{broken"), null);
   assert.equal(parseSession(null), null);
 });

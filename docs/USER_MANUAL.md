@@ -161,6 +161,7 @@ theme: handout
 | `author` | — | 著者・担当教員名 |
 | `date` | — | 講義日・作成日 |
 | `theme` | — | 適用するテーマ ID（プレビュー・出力テーマと自動連動） |
+| `mode` | — | このファイルを開いたときの表示モード（`document` または `slide`）。CLI で `--mode` を省略した場合もこの指定に従います。ツールバーで手動で切り替えた場合は、そのタブではその選択が優先されます |
 | `toc` | — | ドキュメント HTML 出力時の自動目次表示（既定：`true`、`false` で非表示） |
 | `code_copy` | `code-copy`, `copy_code` | コードブロックのコピーボタン表示（既定：`true`、`false` で非表示） |
 | `lang` | `language` | 出力 HTML の言語属性（既定：`ja`） |
@@ -549,7 +550,7 @@ cargo run -- --cli <入力.md> [--mode document|slide] [--theme <テーマID ま
 
 | オプション | 短縮形 | 説明 |
 | --- | --- | --- |
-| `--mode` | `-m` | `document`（既定）または `slide` |
+| `--mode` | `-m` | `document` または `slide`。省略時はフロントマターの `mode:`、それも無ければ `document` |
 | `--theme` | `-t` | 内蔵テーマ ID（`handout`, `academic` 等）、ワークスペースのカスタムテーマ ID、または任意の `.css` ファイルパス。省略時はフロントマターの `theme:` または `handout` を使用 |
 | `--output` | `-o` | 出力ファイルパス。拡張子が `.pdf` の場合は PDF 出力、それ以外は HTML 出力（省略時は入力ファイルと同名の `.html`） |
 

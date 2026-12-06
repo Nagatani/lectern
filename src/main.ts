@@ -46,6 +46,7 @@ import { renderMathAndDiagrams } from "./preview-render";
 import { sanitizePreviewHtml } from "./sanitize";
 import { extractUpdaterNotes } from "./updater-notes";
 import { SessionStore, type SessionState } from "./session-store";
+import { frontmatterMode, type RenderMode } from "./render-mode";
 import {
   ExportHistory,
   exportKindLabel,
@@ -74,6 +75,7 @@ interface CompileResult {
   author: string;
   date: string;
   theme: string | null;
+  mode: RenderMode | null;
   elapsed_ms: number;
 }
 
@@ -91,7 +93,6 @@ interface ExportResult {
   message: string;
 }
 
-type RenderMode = "document" | "slide";
 
 // ============================================================================
 // Application State
@@ -920,8 +921,48 @@ function updateSlideVisibility(): void {
   });
 }
 
+/** タブごとに手動で選んだ表示モード（フロントマターの `mode:` より優先） */
+const tabModes = new Map<string, RenderMode>();
+/** 編集中ファイルのフロントマター `mode:`（書き換えられたら表示モードを追従させる） */
+let lastFrontmatterMode: RenderMode | null = null;
+
+/** ツールバー / メニューからの切り替え: このタブの表示モードとして記憶する */
+function chooseRenderMode(mode: RenderMode): void {
+  if (state.currentFilePath) tabModes.set(normalizeTabPath(state.currentFilePath), mode);
+  setRenderMode(mode);
+  scheduleBackupAndSession();
+}
+
+/** 各タブを最後に表示したモード（指定のないファイルが、別タブのモードを引き継がないように） */
+const tabShownModes = new Map<string, RenderMode>();
+
+/** タブを表示するときのモード: 手動選択 → フロントマター → そのタブを最後に表示したモード → 現在のモード */
+function preferredRenderMode(filePath: string, content: string): RenderMode {
+  const key = normalizeTabPath(filePath);
+  return tabModes.get(key) ?? frontmatterMode(content) ?? tabShownModes.get(key) ?? state.mode;
+}
+
+/** 入力でフロントマターの `mode:` が変わったら、その指定に切り替える */
+function followFrontmatterModeEdit(): void {
+  const declared = frontmatterMode(elEditor.value);
+  if (declared === lastFrontmatterMode) return;
+  lastFrontmatterMode = declared;
+  if (!declared) return;
+  if (state.currentFilePath) tabModes.delete(normalizeTabPath(state.currentFilePath));
+  if (declared !== state.mode) {
+    applyRenderModeUi(declared);
+    setStatus(`フロントマターの指定により${declared === "slide" ? "スライド" : "ドキュメント"}表示に切り替えました`);
+  }
+}
+
 function setRenderMode(mode: RenderMode): void {
+  applyRenderModeUi(mode);
+  void compileCurrentMarkdown();
+}
+
+function applyRenderModeUi(mode: RenderMode): void {
   state.mode = mode;
+  if (state.currentFilePath) tabShownModes.set(normalizeTabPath(state.currentFilePath), mode);
   if (mode === "document") {
     btnModeDoc.classList.add("active");
     btnModeSlide.classList.remove("active");
@@ -931,7 +972,6 @@ function setRenderMode(mode: RenderMode): void {
     btnModeDoc.classList.remove("active");
     elPreviewViewport.className = "preview-viewport mode-slide";
   }
-  void compileCurrentMarkdown();
 }
 
 // ============================================================================
@@ -1102,6 +1142,9 @@ async function applyActiveTab(tab: EditorTabDocument | null): Promise<void> {
   state.currentSlideIndex = tab.slideIndex;
 
   elEditor.value = tab.content;
+  lastFrontmatterMode = frontmatterMode(tab.content);
+  const tabMode = preferredRenderMode(tab.filePath, tab.content);
+  applyRenderModeUi(tabMode);
   if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = tab.fileName;
   markDirty(tab.isDirty);
   updateLineNumbersAndStats();
@@ -1222,6 +1265,13 @@ function setupFileExplorer(): FileExplorerController {
     onEntryRenamed: (oldPath, newPath, isDir) => {
       fileMtimes.rename(oldPath, newPath, isDir);
       exportHistory.rename(oldPath, newPath, isDir);
+      for (const [k, v] of [...tabModes]) {
+        const oldKey = normalizeTabPath(oldPath);
+        if (k === oldKey || (isDir && k.startsWith(oldKey + "/"))) {
+          tabModes.delete(k);
+          tabModes.set(normalizeTabPath(newPath) + k.slice(oldKey.length), v);
+        }
+      }
       sessionStore.renameBackup(oldPath, newPath, isDir);
       if (editorTabBar) {
         const active = editorTabBar.handleEntryRenamed(oldPath, newPath, isDir);
@@ -1287,6 +1337,7 @@ function persistSession(): void {
       selectionEnd: t.selectionEnd,
       scrollTop: t.scrollTop,
       slideIndex: t.slideIndex,
+      mode: tabModes.get(normalizeTabPath(t.filePath)),
     })),
     activePath: editorTabBar.getActiveTab()?.filePath ?? null,
   };
@@ -1315,6 +1366,7 @@ async function restoreSession(session: SessionState | null): Promise<void> {
   try {
     if (session && samePath(session.workspacePath, state.workspacePath)) {
       for (const saved of session.tabs) {
+        if (saved.mode) tabModes.set(normalizeTabPath(saved.filePath), saved.mode);
         await openFile(saved.filePath, basenameFromPath(saved.filePath));
         const tab = editorTabBar.findTabByPath(saved.filePath);
         if (!tab) continue;
@@ -1960,6 +2012,7 @@ function bindEvents(): void {
 
   // Editor typing & scroll sync
   elEditor.addEventListener("input", () => {
+    followFrontmatterModeEdit();
     markDirty(true);
     updateLineNumbersAndStats();
     scheduleCompile();
@@ -2086,8 +2139,8 @@ function bindEvents(): void {
   });
 
   // Mode buttons
-  btnModeDoc.addEventListener("click", () => setRenderMode("document"));
-  btnModeSlide.addEventListener("click", () => setRenderMode("slide"));
+  btnModeDoc.addEventListener("click", () => chooseRenderMode("document"));
+  btnModeSlide.addEventListener("click", () => chooseRenderMode("slide"));
 
   // Slide navigation
   btnPrevSlide.addEventListener("click", () => {
@@ -2754,10 +2807,10 @@ async function setupNativeMenuListener(): Promise<void> {
           insertSnippetAtCursor(action.slice("insert:".length));
           break;
         case "view:mode-document":
-          setRenderMode("document");
+          chooseRenderMode("document");
           break;
         case "view:mode-slide":
-          setRenderMode("slide");
+          chooseRenderMode("slide");
           break;
         case "view:toggle-sidebar":
           toggleSidebarVisibility();

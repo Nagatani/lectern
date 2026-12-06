@@ -29,6 +29,8 @@ pub struct CompileResult {
     pub author: String,
     pub date: String,
     pub theme: Option<String>,
+    /// フロントマターの `mode:`（"document" / "slide"、未指定なら None）
+    pub mode: Option<String>,
     pub elapsed_ms: u128,
 }
 
@@ -44,6 +46,7 @@ pub struct FrontMatter {
     pub toc: bool,
     pub code_copy: bool,
     pub theme: Option<String>,
+    pub mode: Option<String>,
 }
 
 impl Default for FrontMatter {
@@ -59,8 +62,23 @@ impl Default for FrontMatter {
             toc: true,
             code_copy: true,
             theme: None,
+            mode: None,
         }
     }
+}
+
+/// `mode:` の値を "document" / "slide" に正規化する（不明な値は None）
+fn normalize_frontmatter_mode(val: &str) -> Option<String> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "slide" | "slides" | "presentation" => Some("slide".to_string()),
+        "document" | "doc" | "handout" => Some("document".to_string()),
+        _ => None,
+    }
+}
+
+/// フロントマターの `mode:`（"document" / "slide"）を返す
+pub fn frontmatter_mode(markdown: &str) -> Option<String> {
+    parse_frontmatter(markdown).0.mode
 }
 
 fn parse_frontmatter_bool(val: &str, default: bool) -> bool {
@@ -316,6 +334,7 @@ pub fn compile_lecture_markdown_with_image_mode(
         author: meta.author,
         date: meta.date,
         theme: meta.theme,
+        mode: meta.mode,
         elapsed_ms,
     }
 }
@@ -352,6 +371,9 @@ fn parse_frontmatter(input: &str) -> (FrontMatter, String) {
             }
             "code_copy" | "code-copy" | "copy_code" | "copy-code" | "codecopy" => {
                 meta.code_copy = parse_frontmatter_bool(&val, true);
+            }
+            "mode" => {
+                meta.mode = normalize_frontmatter_mode(&val);
             }
             "theme" if !val.is_empty() => {
                 meta.theme = Some(val);
@@ -2395,5 +2417,29 @@ title: 発表者ビューテスト
         let (meta, body) = parse_frontmatter("---\ntitle: x\n\n# 本文");
         assert!(meta.title.is_empty());
         assert!(body.starts_with("---\ntitle: x"));
+    }
+
+    #[test]
+    fn test_frontmatter_mode() {
+        assert_eq!(
+            frontmatter_mode("---\nmode: slide\n---\n"),
+            Some("slide".into())
+        );
+        assert_eq!(
+            frontmatter_mode("---\nmode: Slides\n---\n"),
+            Some("slide".into())
+        );
+        assert_eq!(
+            frontmatter_mode("---\nmode: document\n---\n"),
+            Some("document".into())
+        );
+        assert_eq!(frontmatter_mode("---\nmode: poster\n---\n"), None);
+        assert_eq!(frontmatter_mode("# no frontmatter"), None);
+        assert_eq!(
+            compile_lecture_markdown("---\nmode: slide\n---\n# A", "document")
+                .mode
+                .as_deref(),
+            Some("slide")
+        );
     }
 }

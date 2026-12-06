@@ -2,7 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use clap::{Parser, ValueEnum};
-use lectern_lib::converter::{build_standalone_html_with_base_dir, compile_lecture_markdown};
+use lectern_lib::converter::{
+    build_standalone_html_with_base_dir, compile_lecture_markdown, frontmatter_mode,
+};
 use lectern_lib::fs_ops::{read_file_utf8, write_file_utf8};
 use lectern_lib::pdf::render_html_to_pdf;
 use lectern_lib::themes::{resolve_theme_css, resolve_theme_css_allowing_path};
@@ -73,9 +75,9 @@ struct CliArgs {
     #[arg(required = true, value_name = "INPUT.md")]
     inputs: Vec<PathBuf>,
 
-    /// 表示形式
-    #[arg(short, long, value_enum, default_value_t = Mode::Document)]
-    mode: Mode,
+    /// 表示形式。省略時はフロントマターの `mode:`、それも無ければ document
+    #[arg(short, long, value_enum)]
+    mode: Option<Mode>,
 
     /// テーマ ID（handout / academic / ... / themes/ 内の名前）または .css ファイルのパス。
     /// 省略時はフロントマターの `theme:`、それも無ければ handout
@@ -165,8 +167,13 @@ fn run_cli(args: &CliArgs) -> ExitCode {
 }
 
 fn convert_one(input_path: &Path, out: &Path, args: &CliArgs) -> Result<(), String> {
-    let mode = args.mode.as_str();
     let md = read_file_utf8(input_path)?;
+    let frontmatter_mode = frontmatter_mode(&md);
+    let mode = match args.mode {
+        Some(m) => m.as_str(),
+        None if frontmatter_mode.as_deref() == Some("slide") => "slide",
+        None => "document",
+    };
     let compiled = compile_lecture_markdown(&md, mode);
     let ws_dir = input_path.parent();
     // ファイルパス指定は明示的な --theme のみ許可（フロントマターの theme: はテーマ ID として扱う）
@@ -223,11 +230,11 @@ mod tests {
     #[test]
     fn legacy_single_file_invocation_still_works() {
         let a = parse(&["in.md", "--mode", "slide", "--output", "out.pdf"]).unwrap();
-        assert_eq!(a.mode, Mode::Slide);
+        assert_eq!(a.mode, Some(Mode::Slide));
         assert_eq!(a.output_paths().unwrap(), vec![PathBuf::from("out.pdf")]);
 
         let a = parse(&["dir/in.md"]).unwrap();
-        assert_eq!(a.mode, Mode::Document);
+        assert_eq!(a.mode, None, "falls back to frontmatter, then document");
         assert_eq!(
             a.output_paths().unwrap(),
             vec![PathBuf::from("dir/in.html")]
