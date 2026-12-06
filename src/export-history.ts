@@ -4,7 +4,7 @@
  * default to the previous destination.
  */
 
-export type ExportKind = "html" | "pdf" | "slideshow";
+export type ExportKind = "html" | "pdf" | "slideshow" | "handout";
 export type ExportMode = "document" | "slide";
 
 export interface ExportRecord {
@@ -30,7 +30,7 @@ function isExportRecord(v: unknown): v is ExportRecord {
   if (!v || typeof v !== "object") return false;
   const r = v as Record<string, unknown>;
   return (
-    (r.kind === "html" || r.kind === "pdf" || r.kind === "slideshow") &&
+    (r.kind === "html" || r.kind === "pdf" || r.kind === "slideshow" || r.kind === "handout") &&
     typeof r.outputPath === "string" &&
     r.outputPath !== "" &&
     (r.mode === "document" || r.mode === "slide")
@@ -114,5 +114,7 @@ export function exportKindLabel(kind: ExportKind): string {
       return "PDF";
     case "slideshow":
       return "スライドショー HTML";
+    case "handout":
+      return "配布資料 PDF";
   }
 }

@@ -10,8 +10,11 @@ export interface BatchSourceFile {
   relPath: string;
 }
 
+/** 一括出力で選べる形式（配布資料 PDF はファイルごとの設定が要るため対象外） */
+export type BatchKind = Exclude<ExportKind, "handout">;
+
 export interface BatchOptions {
-  kind: ExportKind;
+  kind: BatchKind;
   /** 出力先フォルダ（null なら各ファイルと同じフォルダ） */
   outRoot: string | null;
   sourceRoot: string;
@@ -30,7 +33,7 @@ export interface BatchExportDeps {
   /** 未保存のタブがあるか（保存済みの内容で出力する旨を表示する） */
   hasUnsavedTabs: () => boolean;
   openFolder: (dir: string) => void;
-  onFinished?: (summary: { ok: number; failed: number; kind: ExportKind }) => void;
+  onFinished?: (summary: { ok: number; failed: number; kind: BatchKind }) => void;
 }
 
 export interface BatchExportController {
@@ -76,8 +79,8 @@ export function setupBatchExport(dialog: HTMLDialogElement, deps: BatchExportDep
   let cancelRequested = false;
   let listGeneration = 0;
 
-  const selectedKind = (): ExportKind =>
-    (dialog.querySelector<HTMLInputElement>('input[name="batch-kind"]:checked')?.value as ExportKind) ?? "html";
+  const selectedKind = (): BatchKind =>
+    (dialog.querySelector<HTMLInputElement>('input[name="batch-kind"]:checked')?.value as BatchKind) ?? "html";
 
   function updateStartEnabled(): void {
     const needsFolder = elOutOther.checked && !outRoot;

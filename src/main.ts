@@ -6,7 +6,15 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
-import { type BatchExportController, type BatchSourceFile, setupBatchExport } from "./batch-export";
+import { type BatchExportController, type BatchKind, type BatchSourceFile, setupBatchExport } from "./batch-export";
+import {
+  buildHandoutBody,
+  computeHandoutLayout,
+  HANDOUT_OPTIONS_STORAGE_KEY,
+  type HandoutOptions,
+  type HandoutSlide,
+  parseHandoutOptions,
+} from "./handout-layout";
 import {
   createWorkspaceSearch,
   offsetForLineColumn,
@@ -1720,6 +1728,162 @@ function getFullyRenderedPreviewHtml(): string {
 }
 
 // ============================================================================
+// Handout PDF (several slides per page)
+// ============================================================================
+
+function loadHandoutOptions(): HandoutOptions {
+  try {
+    return parseHandoutOptions(localStorage.getItem(HANDOUT_OPTIONS_STORAGE_KEY));
+  } catch {
+    return parseHandoutOptions(null);
+  }
+}
+
+function saveHandoutOptions(options: HandoutOptions): void {
+  try {
+    localStorage.setItem(HANDOUT_OPTIONS_STORAGE_KEY, JSON.stringify(options));
+  } catch {
+    // ignore
+  }
+}
+
+const modalHandout = document.getElementById("modal-handout") as HTMLDialogElement | null;
+const elHandoutPreview = document.getElementById("handout-preview");
+
+function readHandoutDialog(): HandoutOptions {
+  const value = (name: string) =>
+    modalHandout?.querySelector<HTMLInputElement>(`input[name="${name}"]:checked`)?.value ?? null;
+  return parseHandoutOptions(
+    JSON.stringify({
+      perPage: Number(value("handout-per-page")),
+      notes: value("handout-notes"),
+      paper: value("handout-paper"),
+      orientation: value("handout-orientation"),
+    })
+  );
+}
+
+/** ダイアログ内の縮小図：用紙・スライド・メモ欄の配置を描く */
+function renderHandoutPreview(options: HandoutOptions): void {
+  if (!elHandoutPreview) return;
+  const layout = computeHandoutLayout(options);
+  const pxPerMm = 150 / Math.max(layout.pageWidthMm, layout.pageHeightMm);
+  const px = (v: number) => `${(v * pxPerMm).toFixed(1)}px`;
+  const page = document.createElement("div");
+  page.className = "handout-preview-page";
+  Object.assign(page.style, {
+    width: px(layout.pageWidthMm),
+    height: px(layout.pageHeightMm),
+    padding: px(layout.marginMm),
+    paddingTop: px(layout.marginMm + layout.headerHeightMm),
+    gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
+    gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
+    gap: px(layout.gapMm),
+  });
+  for (let i = 0; i < layout.cols * layout.rows; i++) {
+    const item = document.createElement("div");
+    item.className = `handout-preview-item${options.notes === "none" ? "" : layout.notesBeside ? " is-beside" : " is-below"}`;
+    const slide = document.createElement("div");
+    slide.className = "handout-preview-slide";
+    slide.style.width = px(layout.slideWidthMm);
+    slide.style.height = px(layout.slideHeightMm);
+    item.append(slide);
+    if (options.notes !== "none") {
+      const notes = document.createElement("div");
+      notes.className = `handout-preview-notes is-${options.notes}`;
+      item.append(notes);
+    }
+    page.append(item);
+  }
+  elHandoutPreview.replaceChildren(page);
+}
+
+function openHandoutDialog(): void {
+  if (!modalHandout) return;
+  const options = loadHandoutOptions();
+  const check = (name: string, value: string) => {
+    const input = modalHandout.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`);
+    if (input) input.checked = true;
+  };
+  check("handout-per-page", String(options.perPage));
+  check("handout-notes", options.notes);
+  check("handout-paper", options.paper);
+  check("handout-orientation", options.orientation);
+  renderHandoutPreview(options);
+  modalHandout.returnValue = "";
+  modalHandout.showModal();
+}
+
+function setupHandoutDialog(): void {
+  if (!modalHandout) return;
+  modalHandout.addEventListener("change", () => renderHandoutPreview(readHandoutDialog()));
+  modalHandout.addEventListener("close", () => {
+    if (modalHandout.returnValue !== "export") return;
+    const options = readHandoutDialog();
+    saveHandoutOptions(options);
+    void runHandoutExport(options);
+  });
+}
+
+/** 配布資料 PDF を出力する（outputPath を指定するとダイアログを出さずに上書き） */
+async function runHandoutExport(options: HandoutOptions, outputPath?: string): Promise<void> {
+  const label = exportKindLabel("handout");
+  if (state.isDirty && state.currentFilePath) {
+    await saveCurrentFile();
+  }
+  await flushPendingCompile();
+  const sourcePath = state.currentFilePath || null;
+  const previous = sourcePath ? exportHistory.get(sourcePath) : null;
+  setStatus(outputPath ? `${label}を再出力しています...` : `${label}の保存先を選択してください...`);
+  try {
+    const container = document.createElement("div");
+    container.innerHTML = await getRenderedBodyHtml("slide");
+    const slides: HandoutSlide[] = [...container.querySelectorAll<HTMLElement>("section.lecture-slide")].map(
+      (section) => ({ html: section.outerHTML, note: section.getAttribute("data-speaker-note") ?? "" })
+    );
+    if (slides.length === 0) throw new Error("スライドがありません");
+
+    const layout = computeHandoutLayout(options);
+    const perPage = layout.cols * layout.rows;
+    const title = state.lastCompileResult?.title || state.currentFileName || "";
+    let suggestedPath: string | null = previous?.kind === "handout" ? previous.outputPath : null;
+    if (!suggestedPath && sourcePath) {
+      suggestedPath = sourcePath.replace(/\.(md|markdown)$/i, "") + "-handout.pdf";
+    }
+    const res = await invoke<ExportResult | null>("export_lecture_handout_pdf", {
+      sourcePath,
+      workspacePath: state.workspacePath,
+      markdown: elEditor.value,
+      handoutBodyHtml: buildHandoutBody(slides, options, title),
+      themeId: state.currentThemeId,
+      customCss: state.inlineCustomCss || null,
+      pageWidthMm: layout.pageWidthMm,
+      pageHeightMm: layout.pageHeightMm,
+      pageCount: Math.ceil(slides.length / perPage),
+      target: { outputPath: outputPath ?? null, suggestedPath },
+    });
+    if (!res) {
+      setStatus(`${label}出力をキャンセルしました`);
+      return;
+    }
+    if (sourcePath) {
+      exportHistory.record(sourcePath, { kind: "handout", outputPath: res.output_path, mode: "slide" });
+      updateExportMenuState();
+    }
+    setStatus(res.message);
+    showExportToast(`${label}出力完了`, res.message, res.output_path);
+    showMissingImagesToast(`見つからない画像が ${currentMissingImages.length} 件あります（出力には含まれていません）`);
+  } catch (err) {
+    const detail = String(err);
+    setStatus(`${label}出力エラー: ${detail}`);
+    showActionToast(`${label}出力に失敗しました`, describePdfError(detail), {
+      variant: "error",
+      actions: [{ label: "再試行", onClick: () => void runHandoutExport(options, outputPath) }],
+    });
+  }
+}
+
+// ============================================================================
 // Batch export (folder)
 // ============================================================================
 
@@ -1734,7 +1898,7 @@ function dirnameOf(p: string): string {
 /** 一括出力の 1 ファイル分：保存済みの内容を読み、プレビューと同じ手順でレンダリングして出力する */
 async function exportFileForBatch(
   file: BatchSourceFile,
-  opts: { kind: ExportKind; outRoot: string | null; sourceRoot: string }
+  opts: { kind: BatchKind; outRoot: string | null; sourceRoot: string }
 ): Promise<{ outputPath: string; warnings: string[] }> {
   const markdown = await invoke<string>("read_markdown_file", { filePath: file.path });
   const mode: ExportMode = opts.kind === "slideshow" ? "slide" : (frontmatterMode(markdown) ?? "document");
@@ -1922,7 +2086,7 @@ async function getRenderedBodyHtml(mode: ExportMode): Promise<string> {
   return offscreen.innerHTML;
 }
 
-const EXPORT_COMMANDS: Record<ExportKind, { command: string }> = {
+const EXPORT_COMMANDS: Record<BatchKind, { command: string }> = {
   html: { command: "export_lecture_html" },
   pdf: { command: "export_lecture_pdf" },
   slideshow: { command: "export_lecture_slideshow_html" },
@@ -1937,6 +2101,11 @@ interface ExportRunOptions {
 
 /** HTML / PDF / スライドショー HTML の出力（保存 → レンダリング確定 → 出力先選択 → 書き出し） */
 async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise<void> {
+  if (kind === "handout") {
+    if (opts.outputPath) await runHandoutExport(loadHandoutOptions(), opts.outputPath);
+    else openHandoutDialog();
+    return;
+  }
   const label = exportKindLabel(kind);
   const mode: ExportMode = kind === "slideshow" ? "slide" : (opts.mode ?? state.mode);
   if (state.isDirty && state.currentFilePath) {
@@ -2024,7 +2193,7 @@ function updateExportMenuState(): void {
   const previous = state.currentFilePath ? exportHistory.get(state.currentFilePath) : null;
   btnReexport.disabled = !previous;
   if (previous) {
-    const modeText = previous.kind === "slideshow" ? "" : previous.mode === "slide" ? " · スライド" : " · ドキュメント";
+    const modeText = previous.kind === "slideshow" || previous.kind === "handout" ? "" : previous.mode === "slide" ? " · スライド" : " · ドキュメント";
     elReexportDetail.textContent = `${exportKindLabel(previous.kind)}${modeText} → ${basenameFromPath(previous.outputPath)}`;
     btnReexport.title = previous.outputPath;
   } else {
@@ -3004,6 +3173,9 @@ async function setupNativeMenuListener(): Promise<void> {
         case "edit:goto-line":
           void gotoLineFlow();
           break;
+        case "file:export-handout":
+          openHandoutDialog();
+          break;
         case "file:batch-export":
           if (state.workspacePath) openBatchExport(state.workspacePath);
           break;
@@ -3363,6 +3535,7 @@ async function initApp(): Promise<void> {
   setupPaneLayoutAndResizers();
   setupExportMenu();
   setupWorkspaceSearch();
+  setupHandoutDialog();
   document.getElementById("btn-start-slideshow")?.addEventListener("click", () => void startSlideshowFlow());
   elMissingImagesIndicator?.addEventListener("click", () => showMissingImagesToast("見つからない画像"));
   void setupNativeMenuListener();

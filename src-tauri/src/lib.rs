@@ -934,6 +934,99 @@ fn with_start_slide(html: &str, slide: u32) -> String {
     }
 }
 
+/// 配布資料 PDF 用の HTML：通常のスライド HTML（テーマ込み）に、用紙サイズとハンドアウト用 CSS を加える
+fn build_handout_html(
+    standalone_slide_html: &str,
+    page_width_mm: f64,
+    page_height_mm: f64,
+) -> String {
+    let style = format!(
+        "<style>\n        @page {{ size: {:.1}mm {:.1}mm; margin: 0; }}\n{}</style>\n",
+        page_width_mm,
+        page_height_mm,
+        include_str!("../assets/export/page-handout.css")
+    );
+    let html = match standalone_slide_html.find("</head>") {
+        Some(idx) => format!(
+            "{}{}{}",
+            &standalone_slide_html[..idx],
+            style,
+            &standalone_slide_html[idx..]
+        ),
+        None => format!("{}{}", style, standalone_slide_html),
+    };
+    html.replacen("<body class=\"", "<body class=\"handout ", 1)
+}
+
+/// スライドを 1 ページに複数枚並べた配布資料 PDF を出力する。
+/// `handout_body_html` はフロントエンドが組み立てたページ群（描画済みスライドを含む）
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri コマンドの引数はフロントエンドから個別に渡される
+async fn export_lecture_handout_pdf(
+    source_path: Option<String>,
+    workspace_path: String,
+    markdown: String,
+    handout_body_html: String,
+    theme_id: Option<String>,
+    custom_css: Option<String>,
+    page_width_mm: f64,
+    page_height_mm: f64,
+    page_count: u32,
+    target: Option<ExportTarget>,
+) -> Result<Option<ExportResult>, String> {
+    let valid = |v: f64| v.is_finite() && (50.0..=600.0).contains(&v);
+    if !valid(page_width_mm) || !valid(page_height_mm) {
+        return Err("用紙サイズが正しくありません".to_string());
+    }
+    let Some((out_path, base_dir)) = pick_export_destination(
+        source_path.as_deref(),
+        &workspace_path,
+        &target.unwrap_or_default(),
+        "配布資料 PDF の保存先を選択",
+        "PDF Document",
+        &["pdf"],
+        "pdf",
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    let (resolved_id, resolved_css, compiled) = resolve_export_theme(
+        &markdown,
+        "slide",
+        &workspace_path,
+        theme_id.as_deref(),
+        custom_css.as_deref(),
+    );
+    let slide_html = build_standalone_html_with_base_dir(
+        &markdown,
+        Some(&handout_body_html),
+        "slide",
+        Some(&resolved_id),
+        Some(&resolved_css),
+        Some(&base_dir),
+    );
+    let html = build_handout_html(&slide_html, page_width_mm, page_height_mm);
+    let out_for_task = out_path.clone();
+    let bytes =
+        tauri::async_runtime::spawn_blocking(move || render_html_to_pdf(&html, &out_for_task))
+            .await
+            .map_err(|e| format!("PDF 生成タスクが失敗しました: {}", e))??;
+
+    Ok(Some(ExportResult {
+        output_path: out_path.to_string_lossy().to_string(),
+        bytes_written: bytes,
+        message: format!(
+            "配布資料 PDF を出力しました (スライド {} 枚 / {} ページ / Theme: {}, {:.1} KB)",
+            compiled.slide_count,
+            page_count,
+            resolved_id,
+            bytes as f64 / 1024.0
+        ),
+    }))
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri コマンドの引数はフロントエンドから個別に渡される
 async fn export_lecture_pdf(
@@ -1068,6 +1161,8 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let export_pdf = MenuItemBuilder::with_id("file:export-pdf", "PDF として出力...")
         .accelerator("CmdOrCtrl+P")
         .build(app)?;
+    let export_handout =
+        MenuItemBuilder::with_id("file:export-handout", "配布資料 PDF として出力...").build(app)?;
     let batch_export =
         MenuItemBuilder::with_id("file:batch-export", "フォルダを一括出力...").build(app)?;
     let reveal_explorer = MenuItemBuilder::with_id(
@@ -1094,6 +1189,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         .item(&export_html)
         .item(&export_pdf)
         .item(&export_slideshow)
+        .item(&export_handout)
         .item(&reexport)
         .item(&batch_export)
         .separator()
@@ -1355,6 +1451,7 @@ pub fn run() {
             list_markdown_files,
             pick_output_folder,
             prepare_batch_output,
+            export_lecture_handout_pdf,
             pick_markdown_save_path,
             open_in_terminal,
             pick_workspace_folder,
@@ -1385,6 +1482,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handout_html_sets_page_size_and_body_class() {
+        let html = build_handout_html(
+            "<html><head><style>x</style></head><body class=\"mode-slide theme-a\"></body></html>",
+            210.0,
+            297.0,
+        );
+        assert!(html.contains("@page { size: 210.0mm 297.0mm; margin: 0; }"));
+        assert!(html.contains("<body class=\"handout mode-slide theme-a\">"));
+        assert!(html.find("@page").unwrap() < html.find("</head>").unwrap());
+    }
 
     #[test]
     fn batch_output_paths_mirror_subfolders() {

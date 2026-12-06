@@ -1,0 +1,125 @@
+        /* 配布資料（ハンドアウト）PDF：スライドを縮小して並べる。ページ寸法はインラインスタイルで指定される */
+        html,
+        body.handout {
+          margin: 0;
+          padding: 0;
+          background: #ffffff;
+          -webkit-print-color-adjust: exact;
+          print-color-adjust: exact;
+        }
+        body.handout .lecture-render-root {
+          display: block;
+          padding: 0;
+          margin: 0;
+          gap: 0;
+          max-width: none;
+        }
+        .handout-page {
+          box-sizing: border-box;
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+          background: #ffffff;
+          color: #1f2933;
+          break-after: page;
+          page-break-after: always;
+        }
+        .handout-page:last-child {
+          break-after: auto;
+          page-break-after: auto;
+        }
+        .handout-header {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 8mm;
+          flex-shrink: 0;
+          font-size: 8pt;
+          line-height: 1.3;
+          color: #6b7785;
+        }
+        .handout-title {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .handout-page-number {
+          flex-shrink: 0;
+        }
+        .handout-grid {
+          display: grid;
+          flex: 1;
+          min-height: 0;
+        }
+        .handout-item {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 4mm;
+          min-width: 0;
+          min-height: 0;
+        }
+        .handout-item.is-beside {
+          flex-direction: row;
+          align-items: stretch;
+          justify-content: flex-start;
+        }
+        .handout-item.is-below {
+          align-items: stretch;
+          justify-content: flex-start;
+        }
+        .handout-item.is-below .handout-slide-frame {
+          align-self: center;
+        }
+        .handout-slide-frame {
+          position: relative;
+          flex-shrink: 0;
+          overflow: hidden;
+          border: 0.3mm solid #c5ced9;
+          box-sizing: content-box;
+        }
+        .handout-slide-scale {
+          width: 1120px;
+          height: 630px;
+          transform-origin: top left;
+        }
+        .handout-slide-scale > .lecture-slide,
+        .handout-page .lecture-slide {
+          width: 1120px !important;
+          height: 630px !important;
+          margin: 0 !important;
+          border: none !important;
+          border-radius: 0 !important;
+          box-shadow: none !important;
+          overflow: hidden !important;
+          break-after: auto !important;
+          page-break-after: auto !important;
+        }
+        .handout-notes {
+          flex: 1;
+          min-width: 0;
+          min-height: 0;
+          overflow: hidden;
+          box-sizing: border-box;
+        }
+        .handout-notes.is-lines {
+          /* 7mm 間隔の罫線（1 本分の模様を縦に敷き詰める。細すぎると印刷・表示で欠けるため 0.35mm） */
+          background-image: linear-gradient(to bottom, transparent calc(100% - 0.35mm), #b8c3d1 calc(100% - 0.35mm));
+          background-size: 100% 7mm;
+          background-repeat: repeat-y;
+        }
+        .handout-notes.is-speaker {
+          padding: 1mm 2mm;
+          border-left: 0.6mm solid #c5ced9;
+          font-size: 8.5pt;
+          line-height: 1.5;
+          white-space: pre-wrap;
+          word-break: break-word;
+          color: #1f2933;
+        }
+        .handout-item.is-below .handout-notes.is-speaker {
+          border-left: none;
+          border-top: 0.6mm solid #c5ced9;
+        }

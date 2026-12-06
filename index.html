@@ -95,6 +95,12 @@
             <button type="button" role="menuitem" class="export-menu-item" data-export="slideshow">
               <span>スライドショー HTML</span><kbd data-shortcut="Mod+Alt+E"></kbd>
             </button>
+            <button type="button" role="menuitem" class="export-menu-item" data-export="handout">
+              <span class="export-menu-label">
+                配布資料 PDF...
+                <small class="export-menu-detail">スライドを 1 ページに複数枚</small>
+              </span>
+            </button>
             <div class="export-menu-separator" role="separator"></div>
             <button type="button" role="menuitem" class="export-menu-item" id="btn-reexport">
               <span class="export-menu-label">
@@ -438,6 +444,47 @@ $$</code></pre>
         <div class="dialog-actions">
           <button type="submit" value="discard" class="btn btn-danger">破棄</button>
           <button type="submit" value="restore" class="btn btn-primary" autofocus>復元</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Handout PDF Dialog -->
+    <dialog id="modal-handout" class="modal-dialog handout-dialog" aria-labelledby="handout-title">
+      <form method="dialog" class="dialog-form">
+        <h2 id="handout-title" class="dialog-title">配布資料 PDF</h2>
+        <p class="dialog-desc">スライドを縮小して 1 ページに並べた、印刷・配布用の PDF を作ります。</p>
+        <div class="handout-body">
+          <div class="handout-options batch-options">
+            <fieldset class="batch-field">
+              <legend>1 ページあたりのスライド</legend>
+              <label><input type="radio" name="handout-per-page" value="1" /> 1 枚</label>
+              <label><input type="radio" name="handout-per-page" value="2" /> 2 枚</label>
+              <label><input type="radio" name="handout-per-page" value="4" /> 4 枚</label>
+              <label><input type="radio" name="handout-per-page" value="6" /> 6 枚</label>
+            </fieldset>
+            <fieldset class="batch-field">
+              <legend>メモ欄</legend>
+              <label><input type="radio" name="handout-notes" value="lines" /> 罫線</label>
+              <label><input type="radio" name="handout-notes" value="speaker" /> スピーカーノート</label>
+              <label><input type="radio" name="handout-notes" value="none" /> なし</label>
+            </fieldset>
+            <fieldset class="batch-field">
+              <legend>用紙</legend>
+              <label><input type="radio" name="handout-paper" value="a4" /> A4</label>
+              <label><input type="radio" name="handout-paper" value="b5" /> B5</label>
+              <label><input type="radio" name="handout-paper" value="letter" /> Letter</label>
+            </fieldset>
+            <fieldset class="batch-field">
+              <legend>向き</legend>
+              <label><input type="radio" name="handout-orientation" value="portrait" /> 縦</label>
+              <label><input type="radio" name="handout-orientation" value="landscape" /> 横</label>
+            </fieldset>
+          </div>
+          <div id="handout-preview" class="handout-preview" aria-hidden="true"></div>
+        </div>
+        <div class="dialog-actions">
+          <button type="submit" value="cancel" class="btn btn-secondary">キャンセル</button>
+          <button type="submit" value="export" class="btn btn-primary" autofocus>保存先を選んで出力...</button>
         </div>
       </form>
     </dialog>
