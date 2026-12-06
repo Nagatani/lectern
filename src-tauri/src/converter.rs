@@ -123,7 +123,10 @@ fn build_doc_header_html(meta: &FrontMatter) -> String {
     };
 
     let meta_block = if !author_html.is_empty() || !date_html.is_empty() {
-        format!(r#"<div class="lecture-doc-meta">{}{}</div>"#, author_html, date_html)
+        format!(
+            r#"<div class="lecture-doc-meta">{}{}</div>"#,
+            author_html, date_html
+        )
     } else {
         String::new()
     };
@@ -354,10 +357,8 @@ fn parse_frontmatter(input: &str) -> (FrontMatter, String) {
                     "code_copy" | "code-copy" | "copy_code" | "copy-code" | "codecopy" => {
                         meta.code_copy = parse_frontmatter_bool(&val, true);
                     }
-                    "theme" => {
-                        if !val.is_empty() {
-                            meta.theme = Some(val);
-                        }
+                    "theme" if !val.is_empty() => {
+                        meta.theme = Some(val);
                     }
                     _ => {}
                 }
@@ -752,7 +753,10 @@ pub fn path_to_asset_url(path: &Path) -> String {
     out.push_str(ASSET_URL_PREFIX);
     for byte in raw.bytes() {
         let keep = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
         if keep {
             out.push(byte as char);
         } else {
@@ -828,7 +832,11 @@ pub fn resolve_image_to_data_uri(img_src: &str, base_dir: Option<&Path>) -> Opti
 }
 
 /// 画像参照を `mode` に応じた `src` 値（Data URI または asset URL）に変換する。ローカル画像でなければ `None`
-pub fn resolve_image_src(img_src: &str, base_dir: Option<&Path>, mode: ImageMode) -> Option<String> {
+pub fn resolve_image_src(
+    img_src: &str,
+    base_dir: Option<&Path>,
+    mode: ImageMode,
+) -> Option<String> {
     let path = resolve_local_image_path(img_src, base_dir)?;
     match mode {
         ImageMode::AssetUrl if base_dir.is_some_and(|base| is_within_dir(&path, base)) => {
@@ -845,7 +853,11 @@ pub fn embed_local_images_in_html(html: &str, base_dir: Option<&Path>) -> String
 }
 
 /// HTML 文字列内の `<img ... src="...">` のローカル画像参照を `mode` に応じて書き換える
-pub fn rewrite_local_images_in_html(html: &str, base_dir: Option<&Path>, mode: ImageMode) -> String {
+pub fn rewrite_local_images_in_html(
+    html: &str,
+    base_dir: Option<&Path>,
+    mode: ImageMode,
+) -> String {
     let Some(base) = base_dir else {
         return html.to_string();
     };
@@ -1274,7 +1286,7 @@ fn render_markdown_chunk(
             }) => {
                 // Markdown 画像記法 `![alt](path.jpg)` のローカル画像を Base64 Data URI に変換
                 let new_url = resolve_image_src(&dest_url, base_dir, image_mode)
-                    .map( Into::into)
+                    .map(Into::into)
                     .unwrap_or(dest_url);
                 events.push(Event::Start(Tag::Image {
                     link_type,
@@ -1421,8 +1433,8 @@ fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
         let name_end = after.find("@@");
         let replaced = name_end.and_then(|end| {
             let name = &after[..end];
-            let is_ident = !name.is_empty()
-                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            let is_ident =
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
             if !is_ident {
                 return None;
             }
@@ -1457,7 +1469,8 @@ const CLIENT_RENDER_INIT_JS: &str = include_str!("../assets/export/client-render
 /// 本文に未描画の数式・Mermaid 図が含まれる場合に限り、必要なライブラリと初期化スクリプトを返す
 fn build_client_render_scripts(body_html: &str) -> String {
     let needs_math = !KATEX_JS.is_empty()
-        && (body_html.contains(r#"class="math-inline""#) || body_html.contains(r#"class="math-display""#));
+        && (body_html.contains(r#"class="math-inline""#)
+            || body_html.contains(r#"class="math-display""#));
     let needs_mermaid =
         !MERMAID_JS.is_empty() && body_html.contains(r#"class="mermaid-container""#);
     if !needs_math && !needs_mermaid {
@@ -1486,7 +1499,14 @@ pub fn build_standalone_html(
     theme_id: Option<&str>,
     theme_css: Option<&str>,
 ) -> String {
-    build_standalone_html_with_base_dir(markdown, rendered_body_html, mode, theme_id, theme_css, None)
+    build_standalone_html_with_base_dir(
+        markdown,
+        rendered_body_html,
+        mode,
+        theme_id,
+        theme_css,
+        None,
+    )
 }
 
 pub fn build_standalone_html_with_base_dir(
@@ -1660,7 +1680,11 @@ pub fn build_slideshow_html_with_base_dir(
     let with_css = with_body_cls.replacen("</head>", slideshow_css, 1);
 
     let with_hud = if let Some(script_idx) = with_css.rfind("  <script>") {
-        format!("{}{}\n</html>", &with_css[..script_idx], slideshow_hud_and_script)
+        format!(
+            "{}{}\n</html>",
+            &with_css[..script_idx],
+            slideshow_hud_and_script
+        )
     } else {
         with_css.replacen("</body>", slideshow_hud_and_script, 1)
     };
@@ -1741,9 +1765,9 @@ title: スピーカーノートテスト
         // ノート本文がスライドの可視要素として出力されていないこと
         assert!(!compiled.html.contains("<p>重要ポイント:"));
         // 3枚目（本文2スライド目）はノートなしのため data-speaker-note 属性を付けない
-        assert!(compiled
-            .html
-            .contains(r#"data-slide-index="2" aria-roledescription="スライド" aria-label="スライド 3 / 3">"#));
+        assert!(compiled.html.contains(
+            r#"data-slide-index="2" aria-roledescription="スライド" aria-label="スライド 3 / 3">"#
+        ));
 
         // Frontmatter なしの Markdown では表紙スライドを追加しない
         let no_fm = compile_lecture_markdown("# 本文1\n---\n# 本文2\n", "slide");
@@ -1965,13 +1989,19 @@ toc: true
 
         // Decode Base64 payloads to verify valid SVG markup
         let doc_b64 = doc_uri.strip_prefix("data:image/svg+xml;base64,").unwrap();
-        let slide_b64 = slide_uri.strip_prefix("data:image/svg+xml;base64,").unwrap();
+        let slide_b64 = slide_uri
+            .strip_prefix("data:image/svg+xml;base64,")
+            .unwrap();
         let doc_svg = String::from_utf8(
-            base64::engine::general_purpose::STANDARD.decode(doc_b64).unwrap(),
+            base64::engine::general_purpose::STANDARD
+                .decode(doc_b64)
+                .unwrap(),
         )
         .unwrap();
         let slide_svg = String::from_utf8(
-            base64::engine::general_purpose::STANDARD.decode(slide_b64).unwrap(),
+            base64::engine::general_purpose::STANDARD
+                .decode(slide_b64)
+                .unwrap(),
         )
         .unwrap();
         assert!(doc_svg.starts_with("<svg ") && doc_svg.ends_with("</svg>"));
@@ -2027,20 +2057,27 @@ graph LR
 
         let doc_html = build_standalone_html(md, None, "document", None, None);
         assert!(doc_html.contains(r#"<html lang="en">"#));
-        assert!(doc_html.contains(r##"<a href="#main-content" class="skip-link visually-hidden">本文へスキップ</a>"##));
+        assert!(doc_html.contains(
+            r##"<a href="#main-content" class="skip-link visually-hidden">本文へスキップ</a>"##
+        ));
         assert!(doc_html.contains(r#"<main id="main-content" tabindex="-1">"#));
-        assert!(doc_html.contains(r#"<aside class="callout callout-note" aria-label="NOTE / 補足">"#));
+        assert!(
+            doc_html.contains(r#"<aside class="callout callout-note" aria-label="NOTE / 補足">"#)
+        );
         assert!(doc_html.contains(r#"<span aria-hidden="true">📘</span> NOTE / 補足"#));
         assert!(doc_html.contains(r#"<th scope="col">項目</th>"#));
         assert!(doc_html.contains(r#"<th scope="col">値</th>"#));
         assert!(doc_html.contains(r#"aria-label="タスクの完了状態""#));
         assert!(doc_html.contains(r#"<figure class="code-block-wrapper" role="figure" aria-label="コードブロック (RUST)">"#));
         assert!(doc_html.contains(r#"<span class="code-block-lang">RUST</span>"#));
-        assert!(doc_html.contains(r#"class="code-copy-btn" command="--copy" commandfor="lectern-code-1""#));
+        assert!(doc_html
+            .contains(r#"class="code-copy-btn" command="--copy" commandfor="lectern-code-1""#));
         assert!(doc_html.contains(r#"<pre id="lectern-code-1""#));
         assert!(doc_html.contains("navigator.clipboard.writeText"));
         assert!(doc_html.contains("document.execCommand"));
-        assert!(doc_html.contains(r#"<figure class="mermaid-container" role="figure" aria-label="処理フロー図""#));
+        assert!(doc_html.contains(
+            r#"<figure class="mermaid-container" role="figure" aria-label="処理フロー図""#
+        ));
         assert!(doc_html.contains(r#"aria-label="目次リンク""#));
         assert!(doc_html.contains("prefers-reduced-motion: reduce"));
 
@@ -2110,13 +2147,16 @@ title: 発表者ビューテスト
         let md_default = "---\ntitle: デフォルトON\n---\n\n```rust\nfn main() {}\n```\n";
         let default_html = build_standalone_html(md_default, None, "document", None, None);
         assert!(default_html.contains(r#"<span class="code-block-lang">RUST</span>"#));
-        assert!(default_html.contains(r#"class="code-copy-btn" command="--copy" commandfor="lectern-code-1""#));
+        assert!(default_html
+            .contains(r#"class="code-copy-btn" command="--copy" commandfor="lectern-code-1""#));
         assert!(default_html.contains(r#"<pre id="lectern-code-1""#));
         assert!(default_html.contains("navigator.clipboard.writeText"));
 
         let md_off = "---\ntitle: コピーOFF\ncode_copy: false\n---\n\n```rust\nfn main() {}\n```\n";
         let off_compiled = compile_lecture_markdown(md_off, "document");
-        assert!(off_compiled.html.contains(r#"<span class="code-block-lang">RUST</span>"#));
+        assert!(off_compiled
+            .html
+            .contains(r#"<span class="code-block-lang">RUST</span>"#));
         assert!(!off_compiled.html.contains("code-copy-btn"));
         assert!(!off_compiled.html.contains("lectern-code-1"));
 
@@ -2141,7 +2181,8 @@ title: 発表者ビューテスト
         fs::create_dir_all(tmp.join("images dir")).unwrap();
         let png = b"\x89PNG\r\n\x1a\nfake";
         fs::write(tmp.join("images dir").join("図 1.png"), png).unwrap();
-        let outside = std::env::temp_dir().join(format!("lectern_asset_out_{}.png", std::process::id()));
+        let outside =
+            std::env::temp_dir().join(format!("lectern_asset_out_{}.png", std::process::id()));
         fs::write(&outside, png).unwrap();
 
         let md = format!(
@@ -2151,13 +2192,28 @@ title: 発表者ビューテスト
 
         // プレビュー: base_dir 配下は asset URL、配下外は Data URI にフォールバック
         let preview = compile_lecture_markdown_for_preview(&md, "document", None, Some(&tmp), None);
-        assert_eq!(preview.html.matches(ASSET_URL_PREFIX).count(), 2, "html={}", preview.html);
-        assert_eq!(preview.html.matches("data:image/png;base64,").count(), 1, "html={}", preview.html);
+        assert_eq!(
+            preview.html.matches(ASSET_URL_PREFIX).count(),
+            2,
+            "html={}",
+            preview.html
+        );
+        assert_eq!(
+            preview.html.matches("data:image/png;base64,").count(),
+            1,
+            "html={}",
+            preview.html
+        );
 
         // 出力: プレビュー HTML 内の asset URL を元ファイルの Data URI に戻す
         let exported = embed_local_images_in_html(&preview.html, Some(&tmp));
         assert!(!exported.contains(ASSET_URL_PREFIX), "html={}", exported);
-        assert_eq!(exported.matches("data:image/png;base64,").count(), 3, "html={}", exported);
+        assert_eq!(
+            exported.matches("data:image/png;base64,").count(),
+            3,
+            "html={}",
+            exported
+        );
 
         // 出力用コンパイルは従来どおり Data URI のみ
         let doc = compile_lecture_markdown_with_options(&md, "document", None, Some(&tmp));
@@ -2186,7 +2242,10 @@ title: 発表者ビューテスト
         let md = "# T\n\n数式 $E=mc^2$\n\n```mermaid\nflowchart LR\n  A --> B\n```\n";
         let html = build_standalone_html_with_base_dir(md, None, "document", None, None, None);
         if !KATEX_JS.is_empty() {
-            assert!(html.contains("data-lectern-rendered"), "init script missing");
+            assert!(
+                html.contains("data-lectern-rendered"),
+                "init script missing"
+            );
             assert!(html.contains("katex.render"));
         }
         if !MERMAID_JS.is_empty() {
@@ -2206,7 +2265,14 @@ title: 発表者ビューテスト
         assert!(prerendered.len() < html.len() || KATEX_JS.is_empty());
 
         // 数式も図もない文書には何も埋め込まない
-        let plain = build_standalone_html_with_base_dir("# Plain\n\ntext", None, "document", None, None, None);
+        let plain = build_standalone_html_with_base_dir(
+            "# Plain\n\ntext",
+            None,
+            "document",
+            None,
+            None,
+            None,
+        );
         assert!(!plain.contains("data-lectern-rendered"));
     }
 
@@ -2216,7 +2282,9 @@ title: 発表者ビューテスト
         let html = build_slideshow_html_with_base_dir(md, None, None, None, None);
         assert!(html.contains("slideshow-hud"));
         if !KATEX_JS.is_empty() {
-            let init = html.find("data-lectern-rendered").expect("init script must survive");
+            let init = html
+                .find("data-lectern-rendered")
+                .expect("init script must survive");
             let hud = html.find("slideshow-hud").unwrap();
             assert!(init > hud, "render script must come after the HUD");
         }

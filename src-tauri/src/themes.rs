@@ -164,8 +164,9 @@ pub fn list_available_themes(workspace_path: Option<&Path>) -> Vec<ThemeInfo> {
                         .unwrap_or("custom")
                         .to_string();
                     if let Ok(css_content) = fs::read_to_string(&css_path) {
-                        let collides_with_builtin =
-                            themes.iter().any(|t| t.is_builtin && t.id.eq_ignore_ascii_case(&stem));
+                        let collides_with_builtin = themes
+                            .iter()
+                            .any(|t| t.is_builtin && t.id.eq_ignore_ascii_case(&stem));
                         if collides_with_builtin {
                             // 内蔵テーマを上書きせず、別エントリとして選択可能にする
                             themes.push(ThemeInfo {
@@ -322,8 +323,14 @@ mod tests {
 
     #[test]
     fn code_theme_follows_css_declaration_with_legacy_fallbacks() {
-        assert_eq!(code_theme_from_css("/* lectern-code-theme: light */"), Some(CodeTheme::Light));
-        assert_eq!(code_theme_from_css("/* lectern-code-theme:DARK */"), Some(CodeTheme::Dark));
+        assert_eq!(
+            code_theme_from_css("/* lectern-code-theme: light */"),
+            Some(CodeTheme::Light)
+        );
+        assert_eq!(
+            code_theme_from_css("/* lectern-code-theme:DARK */"),
+            Some(CodeTheme::Dark)
+        );
         assert_eq!(code_theme_from_css("/* nothing here */"), None);
         assert_eq!(code_theme_from_css("/* lectern-code-theme: blue */"), None);
 
@@ -332,26 +339,45 @@ mod tests {
         assert_eq!(code_theme_for_theme(None, "midnight"), CodeTheme::Dark);
         assert_eq!(code_theme_for_theme(None, "default"), CodeTheme::Dark);
         assert_eq!(code_theme_for_theme(None, "sunset-warm"), CodeTheme::Light);
-        assert_eq!(code_theme_for_theme(None, "unknown-custom"), CodeTheme::Dark);
+        assert_eq!(
+            code_theme_for_theme(None, "unknown-custom"),
+            CodeTheme::Dark
+        );
 
         let tmp = std::env::temp_dir().join(format!("lectern_code_theme_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("themes")).unwrap();
-        fs::write(tmp.join("themes").join("paper.css"), "/* lectern-code-theme: light */").unwrap();
-        fs::write(tmp.join("themes").join("handout.css"), "/* lectern-code-theme: dark */").unwrap();
+        fs::write(
+            tmp.join("themes").join("paper.css"),
+            "/* lectern-code-theme: light */",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("themes").join("handout.css"),
+            "/* lectern-code-theme: dark */",
+        )
+        .unwrap();
         assert_eq!(code_theme_for_theme(Some(&tmp), "paper"), CodeTheme::Light);
-        assert_eq!(code_theme_for_theme(Some(&tmp), "local-handout"), CodeTheme::Dark);
-        assert_eq!(code_theme_for_theme(Some(&tmp), "handout"), CodeTheme::Light, "built-in wins");
-        assert_eq!(code_theme_for_theme(Some(&tmp), "../paper"), CodeTheme::Dark, "no traversal");
+        assert_eq!(
+            code_theme_for_theme(Some(&tmp), "local-handout"),
+            CodeTheme::Dark
+        );
+        assert_eq!(
+            code_theme_for_theme(Some(&tmp), "handout"),
+            CodeTheme::Light,
+            "built-in wins"
+        );
+        assert_eq!(
+            code_theme_for_theme(Some(&tmp), "../paper"),
+            CodeTheme::Dark,
+            "no traversal"
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn builtin_handout_is_not_shadowed_by_workspace_file_and_no_auto_create() {
-        let tmp = std::env::temp_dir().join(format!(
-            "lectern_themes_test_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("lectern_themes_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 

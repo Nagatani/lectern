@@ -138,7 +138,10 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
         .arg("--run-all-compositor-stages-before-draw")
         .arg("--no-pdf-header-footer")
         .arg("--print-to-pdf-no-header")
-        .arg(format!("--print-to-pdf={}", output_pdf_path.to_string_lossy()))
+        .arg(format!(
+            "--print-to-pdf={}",
+            output_pdf_path.to_string_lossy()
+        ))
         .arg(&file_url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -204,10 +207,8 @@ mod tests {
 
     #[test]
     fn test_temp_file_guard_cleans_up_on_drop() {
-        let temp_path = std::env::temp_dir().join(format!(
-            "lectern_guard_test_{}.html",
-            std::process::id()
-        ));
+        let temp_path =
+            std::env::temp_dir().join(format!("lectern_guard_test_{}.html", std::process::id()));
         fs::write(&temp_path, "<html></html>").expect("write temp file");
         assert!(temp_path.exists());
         {

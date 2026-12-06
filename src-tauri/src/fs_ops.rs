@@ -99,8 +99,8 @@ fn collect_entries(current: &Path, out: &mut Vec<FileEntry>) -> Result<(), Strin
         }
     }
 
-    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    dirs.sort_by_key(|a| a.0.to_lowercase());
+    files.sort_by_key(|a| a.0.to_lowercase());
 
     // ディレクトリを先頭に配置
     for (name, path) in dirs {
@@ -130,8 +130,13 @@ fn collect_entries(current: &Path, out: &mut Vec<FileEntry>) -> Result<(), Strin
 }
 
 pub fn read_file_utf8(file_path: &Path) -> Result<String, String> {
-    fs::read_to_string(file_path)
-        .map_err(|e| format!("ファイルの読み込みに失敗しました ({}): {}", file_path.display(), e))
+    fs::read_to_string(file_path).map_err(|e| {
+        format!(
+            "ファイルの読み込みに失敗しました ({}): {}",
+            file_path.display(),
+            e
+        )
+    })
 }
 
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -175,7 +180,12 @@ pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "untitled".to_string());
     let seq = ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_path = parent.join(format!(".{}.lectern-tmp-{}-{}", file_name, std::process::id(), seq));
+    let temp_path = parent.join(format!(
+        ".{}.lectern-tmp-{}-{}",
+        file_name,
+        std::process::id(),
+        seq
+    ));
 
     let write_result = (|| -> std::io::Result<()> {
         use std::io::Write;
@@ -190,7 +200,11 @@ pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
 
     write_result.map_err(|e| {
         let _ = fs::remove_file(&temp_path);
-        format!("ファイルの保存に失敗しました ({}): {}", file_path.display(), e)
+        format!(
+            "ファイルの保存に失敗しました ({}): {}",
+            file_path.display(),
+            e
+        )
     })
 }
 
@@ -259,8 +273,7 @@ pub fn remove_markdown_file(file_path: &Path) -> Result<(), String> {
     if !file_path.exists() {
         return Err("削除対象のファイルが見つかりません".to_string());
     }
-    fs::remove_file(file_path)
-        .map_err(|e| format!("ファイルの削除に失敗しました: {}", e))
+    fs::remove_file(file_path).map_err(|e| format!("ファイルの削除に失敗しました: {}", e))
 }
 
 fn validate_entry_name(raw_name: &str) -> Result<String, String> {
@@ -505,9 +518,15 @@ mod tests {
         symlink(&real, &link).unwrap();
 
         write_file_utf8(&link, "new").unwrap();
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(fs::read_to_string(&real).unwrap(), "new");
-        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -523,8 +542,9 @@ mod tests {
         assert!(new_mtime.is_some());
 
         // Stale mtime (file changed elsewhere) is rejected without writing
-        let err = save_markdown_checked(&target, "edit 2", Some(opened_mtime.saturating_sub(5_000)))
-            .unwrap_err();
+        let err =
+            save_markdown_checked(&target, "edit 2", Some(opened_mtime.saturating_sub(5_000)))
+                .unwrap_err();
         assert!(err.starts_with(SAVE_CONFLICT_PREFIX), "{}", err);
         assert_eq!(fs::read_to_string(&target).unwrap(), "edit 1");
 
@@ -554,7 +574,10 @@ mod tests {
         assert!(intro.can_open);
         assert_eq!(intro.extension.as_deref(), Some("md"));
 
-        let notes = entries.iter().find(|e| e.name == "02_notes.MARKDOWN").unwrap();
+        let notes = entries
+            .iter()
+            .find(|e| e.name == "02_notes.MARKDOWN")
+            .unwrap();
         assert!(notes.can_open);
         assert_eq!(notes.extension.as_deref(), Some("markdown"));
 
@@ -569,10 +592,8 @@ mod tests {
 
     #[test]
     fn list_markdown_workspace_errors_on_missing_directory() {
-        let missing = std::env::temp_dir().join(format!(
-            "lectern_fs_ops_nonexistent_{}",
-            std::process::id()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("lectern_fs_ops_nonexistent_{}", std::process::id()));
         let _ = fs::remove_dir_all(&missing);
         let err = list_markdown_workspace(&missing).unwrap_err();
         assert!(err.contains("存在しません"));

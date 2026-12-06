@@ -13,9 +13,9 @@ use fs_ops::{
 };
 use pdf::render_html_to_pdf;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::collections::HashSet;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -185,11 +185,7 @@ fn open_in_terminal(path: String) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        let wt_ok = Command::new("wt.exe")
-            .arg("-d")
-            .arg(dir)
-            .spawn()
-            .is_ok();
+        let wt_ok = Command::new("wt.exe").arg("-d").arg(dir).spawn().is_ok();
         if !wt_ok {
             Command::new("cmd")
                 .args(["/C", "start", "cmd", "/K", "cd", "/D"])
@@ -900,7 +896,8 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         MenuItemBuilder::with_id("app:check-update", "アップデートを確認...").build(app)?;
     let open_manual =
         MenuItemBuilder::with_id("help:open-manual", "ユーザーマニュアル...").build(app)?;
-    let open_help = MenuItemBuilder::with_id("help:open-guide", "Markdown 記法ガイド").build(app)?;
+    let open_help =
+        MenuItemBuilder::with_id("help:open-guide", "Markdown 記法ガイド").build(app)?;
     let help_submenu = SubmenuBuilder::new(app, "ヘルプ")
         .item(&open_manual)
         .item(&open_help)
@@ -919,7 +916,11 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
             .accelerator("CmdOrCtrl+,")
             .build(app)?;
         let app_submenu = SubmenuBuilder::new(app, "Lectern")
-            .item(&PredefinedMenuItem::about(app, Some("Lectern について"), None)?)
+            .item(&PredefinedMenuItem::about(
+                app,
+                Some("Lectern について"),
+                None,
+            )?)
             .item(&check_update_app)
             .separator()
             .item(&open_settings_app)
@@ -1084,7 +1085,10 @@ flowchart LR
         let doc_res = compile_lecture_markdown(md, "document");
         assert_eq!(doc_res.course, "情報工学特論");
         assert_eq!(doc_res.title, "テスト講義");
-        assert_eq!(doc_res.description, "本資料ではアルゴリズムの基礎を解説します。");
+        assert_eq!(
+            doc_res.description,
+            "本資料ではアルゴリズムの基礎を解説します。"
+        );
         assert!(doc_res.html.contains("course-badge"));
         assert!(doc_res.html.contains("lecture-doc-description"));
         assert_eq!(doc_res.theme.as_deref(), Some("academic"));
@@ -1095,8 +1099,11 @@ flowchart LR
         assert!(doc_res.html.contains("code-block-wrapper"));
         assert!(doc_res.html.contains("mermaid-container"));
 
-        let (resolved_id, resolved_css) =
-            resolve_theme_css(None, doc_res.theme.as_deref(), Some(".custom-rule { color: red; }"));
+        let (resolved_id, resolved_css) = resolve_theme_css(
+            None,
+            doc_res.theme.as_deref(),
+            Some(".custom-rule { color: red; }"),
+        );
         assert_eq!(resolved_id, "academic");
         assert!(resolved_css.contains("Hiragino Mincho ProN"));
         assert!(resolved_css.contains(".custom-rule"));
@@ -1145,22 +1152,63 @@ let ptr = **x;
 "#;
 
         let res = compile_lecture_markdown(md, "document");
-        assert!(res.html.contains("これは<strong>「重要」</strong>なポイントです。"), "html={}", res.html);
-        assert!(res.html.contains("配列の<strong>サイズ(N)</strong>を計算します。"), "html={}", res.html);
-        assert!(res.html.contains("<strong>C++</strong>や<strong>Rust</strong>を学びます。"), "html={}", res.html);
-        assert!(res.html.contains("これは<strong>「<code>code</code>」</strong>です。"), "html={}", res.html);
-        assert!(res.html.contains("これは<del>「取り消し」</del>です。"), "html={}", res.html);
-        assert!(res.html.contains("これは<code>println!</code>です。"), "html={}", res.html);
-        assert!(res.html.contains("関数<code>foo()</code>と<code>「バー」</code>を呼ぶ。"), "html={}", res.html);
-        assert!(res.html.contains("<code>**not bold**</code>"), "html={}", res.html);
-        assert!(!res.html.contains("<strong>not bold</strong>"), "html={}", res.html);
+        assert!(
+            res.html
+                .contains("これは<strong>「重要」</strong>なポイントです。"),
+            "html={}",
+            res.html
+        );
+        assert!(
+            res.html
+                .contains("配列の<strong>サイズ(N)</strong>を計算します。"),
+            "html={}",
+            res.html
+        );
+        assert!(
+            res.html
+                .contains("<strong>C++</strong>や<strong>Rust</strong>を学びます。"),
+            "html={}",
+            res.html
+        );
+        assert!(
+            res.html
+                .contains("これは<strong>「<code>code</code>」</strong>です。"),
+            "html={}",
+            res.html
+        );
+        assert!(
+            res.html.contains("これは<del>「取り消し」</del>です。"),
+            "html={}",
+            res.html
+        );
+        assert!(
+            res.html.contains("これは<code>println!</code>です。"),
+            "html={}",
+            res.html
+        );
+        assert!(
+            res.html
+                .contains("関数<code>foo()</code>と<code>「バー」</code>を呼ぶ。"),
+            "html={}",
+            res.html
+        );
+        assert!(
+            res.html.contains("<code>**not bold**</code>"),
+            "html={}",
+            res.html
+        );
+        assert!(
+            !res.html.contains("<strong>not bold</strong>"),
+            "html={}",
+            res.html
+        );
 
         // チェックボックス（タスクリスト）が disabled なしでインタラクティブに出力されること
         let task_md = "- [ ] 未確認項目\n- [x] 確認済み項目\n";
         let task_res = compile_lecture_markdown(task_md, "document");
-        assert!(task_res
-            .html
-            .contains(r#"<input type="checkbox" class="task-list-checkbox" aria-label="タスクの完了状態" />"#));
+        assert!(task_res.html.contains(
+            r#"<input type="checkbox" class="task-list-checkbox" aria-label="タスクの完了状態" />"#
+        ));
         assert!(task_res
             .html
             .contains(r#"<input type="checkbox" class="task-list-checkbox" aria-label="タスクの完了状態" checked />"#));
@@ -1172,7 +1220,10 @@ let ptr = **x;
         // 1. 4連バッククォートでネストされた Markdown コードブロック（内部に ``` / > [!NOTE] / --- を含む）
         let nested_4 = "````markdown\n# 例\n\n> [!NOTE]\n> サンプル\n\n---\n\n```rust\nfn main() {}\n```\n````\n";
         let res_slide = compile_lecture_markdown(nested_4, "slide");
-        assert_eq!(res_slide.slide_count, 1, "コードブロック内の --- でスライド分割されてはならない");
+        assert_eq!(
+            res_slide.slide_count, 1,
+            "コードブロック内の --- でスライド分割されてはならない"
+        );
         assert!(
             !res_slide.html.contains(r#"class="callout callout-note""#),
             "コードブロック内の > [!NOTE] がコールアウトHTMLに変換されてはならない: {}",
@@ -1187,10 +1238,22 @@ let ptr = **x;
         // 2. ```markdown 内でバックスラッシュエスケープされた \`\`\` / \``` が復元されて出力されること
         let escaped_md = "```markdown\n\\`\\`\\`rust\nfn hi() {}\n\\`\\`\\`\n\\```python\nprint(1)\n\\```\n```\n";
         let res_esc = compile_lecture_markdown(escaped_md, "document");
-        assert!(res_esc.html.contains("```</span>") && res_esc.html.contains("rust"), "html={}", res_esc.html);
+        assert!(
+            res_esc.html.contains("```</span>") && res_esc.html.contains("rust"),
+            "html={}",
+            res_esc.html
+        );
         assert!(res_esc.html.contains("python"), "html={}", res_esc.html);
-        assert!(!res_esc.html.contains(r"\`\`\`"), "エスケープ記号が残ってはならない: {}", res_esc.html);
-        assert!(!res_esc.html.contains(r"\```"), "エスケープ記号が残ってはならない: {}", res_esc.html);
+        assert!(
+            !res_esc.html.contains(r"\`\`\`"),
+            "エスケープ記号が残ってはならない: {}",
+            res_esc.html
+        );
+        assert!(
+            !res_esc.html.contains(r"\```"),
+            "エスケープ記号が残ってはならない: {}",
+            res_esc.html
+        );
     }
 
     #[test]

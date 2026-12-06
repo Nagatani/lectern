@@ -44,7 +44,9 @@ fn run_cli(cli_args: &[String]) -> Result<(), String> {
                     mode = cli_args[i + 1].clone();
                     i += 2;
                 } else {
-                    return Err("--mode の後に document または slide を指定してください".to_string());
+                    return Err(
+                        "--mode の後に document または slide を指定してください".to_string()
+                    );
                 }
             }
             "--theme" | "-t" => {
@@ -52,7 +54,10 @@ fn run_cli(cli_args: &[String]) -> Result<(), String> {
                     cli_theme = Some(cli_args[i + 1].clone());
                     i += 2;
                 } else {
-                    return Err("--theme の後にテーマ名または .css ファイルパスを指定してください".to_string());
+                    return Err(
+                        "--theme の後にテーマ名または .css ファイルパスを指定してください"
+                            .to_string(),
+                    );
                 }
             }
             "--output" | "-o" => {

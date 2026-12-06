@@ -73,10 +73,7 @@ fn generate_inlined_katex_css() {
                 r#"url(fonts/{stem}.woff2) format("woff2"),url(fonts/{stem}.woff) format("woff"),url(fonts/{stem}.ttf) format("truetype")"#,
                 stem = stem
             );
-            let replacement = format!(
-                r#"url("data:font/woff2;base64,{}") format("woff2")"#,
-                b64
-            );
+            let replacement = format!(r#"url("data:font/woff2;base64,{}") format("woff2")"#, b64);
 
             if css.contains(&pattern_full) {
                 css = css.replace(&pattern_full, &replacement);
