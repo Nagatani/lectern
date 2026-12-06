@@ -2129,6 +2129,7 @@ name = "lectern"
 version = "0.5.4"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "pulldown-cmark",
  "rfd",
  "serde",

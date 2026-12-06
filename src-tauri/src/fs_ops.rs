@@ -215,6 +215,18 @@ pub fn save_markdown_checked(
     Ok(file_mtime_ms(file_path))
 }
 
+/// 今日の日付（ローカルタイムゾーン）を `YYYY-MM-DD` で返す
+pub fn today_local_ymd() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// 新規講義資料の初期テンプレート（フロントマター＋サンプル本文）
+pub fn new_lecture_template(title: &str, date: &str) -> String {
+    format!(
+        "---\ncourse: 講義科目名\ntitle: {title}\ndescription: この講義資料の概要や学習目標を簡潔に記述します。\nauthor: 担当教員\ndate: {date}\ntheme: handout\n---\n\n# {title}\n\nここに講義の導入や到達目標を記述します。\n\n> [!NOTE]\n> **ポイント**: 数式 $E = mc^2$ やコードブロック、Mermaid図表を記述できます。\n\n---\n\n# 2. 数式とアルゴリズムの例\n\n$$\n\\sum_{{i=1}}^{{n}} i = \\frac{{n(n+1)}}{{2}}\n$$\n\n```rust\nfn main() {{\n    println!(\"Hello, Lectern!\");\n}}\n```\n"
+    )
+}
+
 pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<PathBuf, String> {
     let clean_name = file_name.trim().trim_start_matches(['/', '\\']);
     if clean_name.is_empty() {
@@ -237,10 +249,7 @@ pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<Pat
         .and_then(|s| s.to_str())
         .unwrap_or("新規講義資料");
 
-    let initial_template = format!(
-        "---\ncourse: 講義科目名\ntitle: {}\ndescription: この講義資料の概要や学習目標を簡潔に記述します。\nauthor: 担当教員\ndate: 2026-11-19\ntheme: handout\n---\n\n# {}\n\nここに講義の導入や到達目標を記述します。\n\n> [!NOTE]\n> **ポイント**: 数式 $E = mc^2$ やコードブロック、Mermaid図表を記述できます。\n\n---\n\n# 2. 数式とアルゴリズムの例\n\n$$\n\\sum_{{i=1}}^{{n}} i = \\frac{{n(n+1)}}{{2}}\n$$\n\n```rust\nfn main() {{\n    println!(\"Hello, Lectern!\");\n}}\n```\n",
-        stem, stem
-    );
+    let initial_template = new_lecture_template(stem, &today_local_ymd());
 
     write_file_utf8(&target_path, &initial_template)?;
     Ok(target_path)
@@ -448,6 +457,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn new_lecture_template_uses_given_title_and_date() {
+        let t = new_lecture_template("第3回 グラフ探索", "2026-12-06");
+        assert!(t.starts_with("---\ncourse: 講義科目名\ntitle: 第3回 グラフ探索\n"));
+        assert!(t.contains("\ndate: 2026-12-06\n"));
+        assert!(t.contains("\n# 第3回 グラフ探索\n"));
+        assert!(t.contains("\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}"));
+        assert!(t.contains("fn main() {\n    println!(\"Hello, Lectern!\");\n}"));
+        let today = today_local_ymd();
+        assert_eq!(today.len(), 10);
+        assert_eq!(today.as_bytes()[4], b'-');
     }
 
     #[test]

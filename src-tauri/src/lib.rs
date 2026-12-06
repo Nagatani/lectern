@@ -338,10 +338,7 @@ async fn create_markdown_file(
             .and_then(|s| s.to_str())
             .unwrap_or("新規講義資料");
 
-        format!(
-            "---\ncourse: 講義科目名\ntitle: {}\ndescription: この講義資料の概要や学習目標を簡潔に記述します。\nauthor: 担当教員\ndate: YYYY-MM-DD\ntheme: handout\n---\n\n# {}\n\nここに講義の導入や到達目標を記述します。\n\n> [!NOTE]\n> **ポイント**: 数式 $E = mc^2$ やコードブロック、Mermaid図表を記述できます。\n\n---\n\n# 2. 数式とアルゴリズムの例\n\n$$\n\\sum_{{i=1}}^{{n}} i = \\frac{{n(n+1)}}{{2}}\n$$\n\n```rust\nfn main() {{\n    println!(\"Hello, Lectern!\");\n}}\n```\n",
-            stem, stem
-        )
+        fs_ops::new_lecture_template(stem, &fs_ops::today_local_ymd())
     };
 
     write_file_utf8(&target_path, &content_to_write)?;
@@ -470,7 +467,6 @@ fn save_custom_theme(
 fn default_export_dir_and_filename(
     source_path: Option<&str>,
     workspace_path: &str,
-    _mode: &str,
     extension: &str,
 ) -> (PathBuf, String) {
     if let Some(src) = source_path.filter(|s| !s.trim().is_empty()) {
@@ -489,6 +485,53 @@ fn default_export_dir_and_filename(
     }
 }
 
+/// 出力先の保存ダイアログ。キャンセル時は `None`、選択時は (出力パス, 画像解決の基準ディレクトリ)
+async fn pick_export_destination(
+    source_path: Option<&str>,
+    workspace_path: &str,
+    dialog_title: &str,
+    filter_name: &str,
+    filter_exts: &[&str],
+    extension: &str,
+) -> Option<(PathBuf, PathBuf)> {
+    let (default_dir, default_filename) =
+        default_export_dir_and_filename(source_path, workspace_path, extension);
+
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(dialog_title)
+        .add_filter(filter_name, filter_exts)
+        .set_file_name(&default_filename);
+    if default_dir.is_dir() {
+        dialog = dialog.set_directory(&default_dir);
+    }
+
+    let handle = dialog.save_file().await?;
+    Some((handle.path().to_path_buf(), default_dir))
+}
+
+/// 指定テーマ → フロントマターの `theme:` → 既定 (handout) の順でテーマ CSS を解決する
+fn resolve_export_theme(
+    markdown: &str,
+    mode: &str,
+    workspace_path: &str,
+    theme_id: Option<&str>,
+    custom_css: Option<&str>,
+) -> (String, String, CompileResult) {
+    let compiled = compile_lecture_markdown(markdown, mode);
+    let requested_theme = theme_id.or(compiled.theme.as_deref());
+    let (resolved_id, resolved_css) =
+        resolve_theme_css(Some(Path::new(workspace_path)), requested_theme, custom_css);
+    (resolved_id, resolved_css, compiled)
+}
+
+fn mode_label(mode: &str) -> &'static str {
+    if mode == "slide" {
+        "スライド"
+    } else {
+        "ドキュメント"
+    }
+}
+
 #[tauri::command]
 async fn export_lecture_html(
     source_path: Option<String>,
@@ -499,38 +542,33 @@ async fn export_lecture_html(
     theme_id: Option<String>,
     custom_css: Option<String>,
 ) -> Result<Option<ExportResult>, String> {
-    let (default_dir, default_filename) =
-        default_export_dir_and_filename(source_path.as_deref(), &workspace_path, &mode, "html");
-
-    let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("HTMLファイルの保存先を選択")
-        .add_filter("HTML Document", &["html", "htm"])
-        .set_file_name(&default_filename);
-
-    if default_dir.exists() && default_dir.is_dir() {
-        dialog = dialog.set_directory(&default_dir);
-    }
-
-    let Some(handle) = dialog.save_file().await else {
+    let Some((out_path, base_dir)) = pick_export_destination(
+        source_path.as_deref(),
+        &workspace_path,
+        "HTMLファイルの保存先を選択",
+        "HTML Document",
+        &["html", "htm"],
+        "html",
+    )
+    .await
+    else {
         return Ok(None);
     };
-    let out_path = handle.path().to_path_buf();
 
-    let compiled = compile_lecture_markdown(&markdown, &mode);
-    let requested_theme = theme_id.as_deref().or(compiled.theme.as_deref());
-    let (resolved_id, resolved_css) = resolve_theme_css(
-        Some(Path::new(&workspace_path)),
-        requested_theme,
+    let (resolved_id, resolved_css, _) = resolve_export_theme(
+        &markdown,
+        &mode,
+        &workspace_path,
+        theme_id.as_deref(),
         custom_css.as_deref(),
     );
-
     let full_html = build_standalone_html_with_base_dir(
         &markdown,
         rendered_body_html.as_deref(),
         &mode,
         Some(&resolved_id),
         Some(&resolved_css),
-        Some(&default_dir),
+        Some(&base_dir),
     );
     write_file_utf8(&out_path, &full_html)?;
     let bytes = full_html.len() as u64;
@@ -540,7 +578,7 @@ async fn export_lecture_html(
         bytes_written: bytes,
         message: format!(
             "HTMLファイルを出力しました ({} Mode / Theme: {}, {:.1} KB)",
-            if mode == "slide" { "スライド" } else { "ドキュメント" },
+            mode_label(&mode),
             resolved_id,
             bytes as f64 / 1024.0
         ),
@@ -556,37 +594,32 @@ async fn export_lecture_slideshow_html(
     theme_id: Option<String>,
     custom_css: Option<String>,
 ) -> Result<Option<ExportResult>, String> {
-    let (default_dir, default_filename) =
-        default_export_dir_and_filename(source_path.as_deref(), &workspace_path, "slide", "html");
-
-    let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("スライドショー HTML ファイルの保存先を選択")
-        .add_filter("HTML Slideshow", &["html", "htm"])
-        .set_file_name(&default_filename);
-
-    if default_dir.exists() && default_dir.is_dir() {
-        dialog = dialog.set_directory(&default_dir);
-    }
-
-    let Some(handle) = dialog.save_file().await else {
+    let Some((out_path, base_dir)) = pick_export_destination(
+        source_path.as_deref(),
+        &workspace_path,
+        "スライドショー HTML ファイルの保存先を選択",
+        "HTML Slideshow",
+        &["html", "htm"],
+        "html",
+    )
+    .await
+    else {
         return Ok(None);
     };
-    let out_path = handle.path().to_path_buf();
 
-    let compiled = compile_lecture_markdown(&markdown, "slide");
-    let requested_theme = theme_id.as_deref().or(compiled.theme.as_deref());
-    let (resolved_id, resolved_css) = resolve_theme_css(
-        Some(Path::new(&workspace_path)),
-        requested_theme,
+    let (resolved_id, resolved_css, compiled) = resolve_export_theme(
+        &markdown,
+        "slide",
+        &workspace_path,
+        theme_id.as_deref(),
         custom_css.as_deref(),
     );
-
     let full_html = build_slideshow_html_with_base_dir(
         &markdown,
         rendered_body_html.as_deref(),
         Some(&resolved_id),
         Some(&resolved_css),
-        Some(&default_dir),
+        Some(&base_dir),
     );
     write_file_utf8(&out_path, &full_html)?;
     let bytes = full_html.len() as u64;
@@ -613,38 +646,33 @@ async fn export_lecture_pdf(
     theme_id: Option<String>,
     custom_css: Option<String>,
 ) -> Result<Option<ExportResult>, String> {
-    let (default_dir, default_filename) =
-        default_export_dir_and_filename(source_path.as_deref(), &workspace_path, &mode, "pdf");
-
-    let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("PDFファイルの保存先を選択")
-        .add_filter("PDF Document", &["pdf"])
-        .set_file_name(&default_filename);
-
-    if default_dir.exists() && default_dir.is_dir() {
-        dialog = dialog.set_directory(&default_dir);
-    }
-
-    let Some(handle) = dialog.save_file().await else {
+    let Some((out_path, base_dir)) = pick_export_destination(
+        source_path.as_deref(),
+        &workspace_path,
+        "PDFファイルの保存先を選択",
+        "PDF Document",
+        &["pdf"],
+        "pdf",
+    )
+    .await
+    else {
         return Ok(None);
     };
-    let out_path = handle.path().to_path_buf();
 
-    let compiled = compile_lecture_markdown(&markdown, &mode);
-    let requested_theme = theme_id.as_deref().or(compiled.theme.as_deref());
-    let (resolved_id, resolved_css) = resolve_theme_css(
-        Some(Path::new(&workspace_path)),
-        requested_theme,
+    let (resolved_id, resolved_css, _) = resolve_export_theme(
+        &markdown,
+        &mode,
+        &workspace_path,
+        theme_id.as_deref(),
         custom_css.as_deref(),
     );
-
     let full_html = build_standalone_html_with_base_dir(
         &markdown,
         rendered_body_html.as_deref(),
         &mode,
         Some(&resolved_id),
         Some(&resolved_css),
-        Some(&default_dir),
+        Some(&base_dir),
     );
     let out_path_for_pdf = out_path.clone();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
@@ -658,7 +686,7 @@ async fn export_lecture_pdf(
         bytes_written: bytes,
         message: format!(
             "PDFファイルを出力しました ({} Mode / Theme: {}, {:.1} KB)",
-            if mode == "slide" { "スライド" } else { "ドキュメント" },
+            mode_label(&mode),
             resolved_id,
             bytes as f64 / 1024.0
         ),
