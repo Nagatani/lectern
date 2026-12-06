@@ -3,6 +3,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Instant;
 use syntect::highlighting::ThemeSet;
 use syntect::html::highlighted_html_for_string;
@@ -10,6 +11,11 @@ use syntect::parsing::SyntaxSet;
 
 /// ビルド時に `.woff2` フォントまで Base64 インライン化された完全自己完結の KaTeX CSS
 const INLINED_KATEX_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/katex_standalone.css"));
+
+/// syntect の構文定義・配色テーマは読み込みに数十 ms かかるため、プロセス内で 1 回だけ初期化して使い回す
+/// （プレビューは入力のたびに再コンパイルされるので、毎回ロードすると体感速度に直結する）
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompileResult {
@@ -154,6 +160,26 @@ pub fn compile_lecture_markdown_with_options(
     active_theme: Option<&str>,
     base_dir: Option<&Path>,
 ) -> CompileResult {
+    compile_lecture_markdown_with_image_mode(markdown, mode, active_theme, base_dir, ImageMode::DataUri)
+}
+
+/// ライブプレビュー用: `base_dir` 配下のローカル画像を asset URL で参照する（Base64 化しない）
+pub fn compile_lecture_markdown_for_preview(
+    markdown: &str,
+    mode: &str,
+    active_theme: Option<&str>,
+    base_dir: Option<&Path>,
+) -> CompileResult {
+    compile_lecture_markdown_with_image_mode(markdown, mode, active_theme, base_dir, ImageMode::AssetUrl)
+}
+
+fn compile_lecture_markdown_with_image_mode(
+    markdown: &str,
+    mode: &str,
+    active_theme: Option<&str>,
+    base_dir: Option<&Path>,
+    image_mode: ImageMode,
+) -> CompileResult {
     let start = Instant::now();
     let (meta, body_md) = parse_frontmatter(markdown);
     let preprocessed = preprocess_pagebreaks(&preprocess_callouts(&body_md));
@@ -168,8 +194,8 @@ pub fn compile_lecture_markdown_with_options(
     };
     let slide_count = ((if has_title_slide { 1 } else { 0 }) + body_slides.len()).max(1);
 
-    let ss = SyntaxSet::load_defaults_newlines();
-    let ts = ThemeSet::load_defaults();
+    let ss: &SyntaxSet = &SYNTAX_SET;
+    let ts: &ThemeSet = &THEME_SET;
     let effective_theme = active_theme
         .filter(|s| !s.trim().is_empty())
         .or(meta.theme.as_deref())
@@ -212,11 +238,12 @@ pub fn compile_lecture_markdown_with_options(
             let (clean_slide_md, speaker_note) = extract_speaker_notes(slide_md);
             let slide_inner = render_markdown_chunk(
                 &clean_slide_md,
-                &ss,
+                ss,
                 theme,
                 base_dir,
                 &mut code_block_counter,
                 meta.code_copy,
+                image_mode,
             );
 
             let note_attr = if speaker_note.is_empty() {
@@ -242,17 +269,18 @@ pub fn compile_lecture_markdown_with_options(
         final_html.push_str(&title_header_html);
         let doc_inner = render_markdown_chunk(
             &preprocessed,
-            &ss,
+            ss,
             theme,
             base_dir,
             &mut code_block_counter,
             meta.code_copy,
+            image_mode,
         );
         final_html.push_str(&doc_inner);
     }
 
     // HTMLタグ `<img src="...">` で直書きされたローカル画像も Base64 Data URI に変換
-    let final_html = embed_local_images_in_html(&final_html, base_dir);
+    let final_html = rewrite_local_images_in_html(&final_html, base_dir, image_mode);
     let elapsed_ms = start.elapsed().as_millis();
 
     CompileResult {
@@ -678,20 +706,62 @@ fn percent_decode_path(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// 指定された画像パス（相対パス・絶対パス・file://）を解決し、`data:<mime>;base64,...` 文字列に変換する
-pub fn resolve_image_to_data_uri(img_src: &str, base_dir: Option<&Path>) -> Option<String> {
+/// ローカル画像の参照方法
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageMode {
+    /// `data:<mime>;base64,...` として埋め込む（HTML / PDF 出力用。完全自己完結）
+    DataUri,
+    /// Tauri の asset プロトコル URL で参照する（ライブプレビュー用。毎回のファイル読み込みと Base64 化を避ける）
+    /// ただし `base_dir` 配下にない画像は asset スコープ外なので Data URI にフォールバックする
+    AssetUrl,
+}
+
+#[cfg(target_os = "windows")]
+const ASSET_URL_PREFIX: &str = "http://asset.localhost/";
+#[cfg(not(target_os = "windows"))]
+const ASSET_URL_PREFIX: &str = "asset://localhost/";
+
+/// どの OS で生成された asset URL でも復元できるよう、両方の形式を受け付ける
+const ASSET_URL_PREFIXES: [&str; 2] = ["asset://localhost/", "http://asset.localhost/"];
+
+/// `@tauri-apps/api` の `convertFileSrc` と同じ規則 (`encodeURIComponent`) でローカルパスを asset URL に変換する
+pub fn path_to_asset_url(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(ASSET_URL_PREFIX.len() + raw.len() * 3);
+    out.push_str(ASSET_URL_PREFIX);
+    for byte in raw.bytes() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+/// 画像参照（相対パス・絶対パス・file://・asset URL）をローカルの既存画像ファイルに解決する
+fn resolve_local_image_path(img_src: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     let trimmed = img_src.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with("data:")
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-    {
+    if trimmed.is_empty() || trimmed.starts_with("data:") {
         return None;
     }
 
-    let without_scheme = trimmed
-        .strip_prefix("file://")
-        .unwrap_or(trimmed);
+    if let Some(encoded) = ASSET_URL_PREFIXES
+        .iter()
+        .find_map(|prefix| trimmed.strip_prefix(prefix))
+    {
+        let path = PathBuf::from(percent_decode_path(encoded));
+        return (path.is_absolute() && path.is_file() && detect_image_mime(&path).is_some())
+            .then_some(path);
+    }
+
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return None;
+    }
+
+    let without_scheme = trimmed.strip_prefix("file://").unwrap_or(trimmed);
     let decoded = percent_decode_path(without_scheme);
     let candidate = PathBuf::from(&decoded);
 
@@ -713,15 +783,48 @@ pub fn resolve_image_to_data_uri(img_src: &str, base_dir: Option<&Path>) -> Opti
     if !resolved_path.is_file() {
         return None;
     }
+    detect_image_mime(&resolved_path)?;
+    Some(resolved_path)
+}
 
-    let mime = detect_image_mime(&resolved_path)?;
-    let bytes = fs::read(&resolved_path).ok()?;
+fn image_file_to_data_uri(path: &Path) -> Option<String> {
+    let mime = detect_image_mime(path)?;
+    let bytes = fs::read(path).ok()?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Some(format!("data:{};base64,{}", mime, b64))
 }
 
+fn is_within_dir(path: &Path, dir: &Path) -> bool {
+    match (path.canonicalize(), dir.canonicalize()) {
+        (Ok(p), Ok(d)) => p.starts_with(d),
+        _ => false,
+    }
+}
+
+/// 指定された画像パス（相対パス・絶対パス・file://・asset URL）を解決し、`data:<mime>;base64,...` 文字列に変換する
+pub fn resolve_image_to_data_uri(img_src: &str, base_dir: Option<&Path>) -> Option<String> {
+    resolve_image_src(img_src, base_dir, ImageMode::DataUri)
+}
+
+/// 画像参照を `mode` に応じた `src` 値（Data URI または asset URL）に変換する。ローカル画像でなければ `None`
+pub fn resolve_image_src(img_src: &str, base_dir: Option<&Path>, mode: ImageMode) -> Option<String> {
+    let path = resolve_local_image_path(img_src, base_dir)?;
+    match mode {
+        ImageMode::AssetUrl if base_dir.is_some_and(|base| is_within_dir(&path, base)) => {
+            Some(path_to_asset_url(&path))
+        }
+        _ => image_file_to_data_uri(&path),
+    }
+}
+
 /// HTML 文字列内の `<img ... src="..." ...>` タグに含まれるローカル画像パスをすべて Base64 Data URI に変換する
+/// （プレビュー由来の asset URL も元のファイルに戻して埋め込む）
 pub fn embed_local_images_in_html(html: &str, base_dir: Option<&Path>) -> String {
+    rewrite_local_images_in_html(html, base_dir, ImageMode::DataUri)
+}
+
+/// HTML 文字列内の `<img ... src="...">` のローカル画像参照を `mode` に応じて書き換える
+pub fn rewrite_local_images_in_html(html: &str, base_dir: Option<&Path>, mode: ImageMode) -> String {
     let Some(base) = base_dir else {
         return html.to_string();
     };
@@ -739,7 +842,7 @@ pub fn embed_local_images_in_html(html: &str, base_dir: Option<&Path>) -> String
         };
 
         let img_tag = &after_img[..=tag_end];
-        let replaced_tag = replace_img_tag_src_with_base64(img_tag, Some(base));
+        let replaced_tag = replace_img_tag_src(img_tag, Some(base), mode);
         result.push_str(&replaced_tag);
         rest = &after_img[tag_end + 1..];
     }
@@ -748,7 +851,7 @@ pub fn embed_local_images_in_html(html: &str, base_dir: Option<&Path>) -> String
     result
 }
 
-fn replace_img_tag_src_with_base64(img_tag: &str, base_dir: Option<&Path>) -> String {
+fn replace_img_tag_src(img_tag: &str, base_dir: Option<&Path>, mode: ImageMode) -> String {
     for pattern in ["src=\"", "src='"] {
         if let Some(src_start) = img_tag.find(pattern) {
             let quote = pattern.chars().last().unwrap();
@@ -756,10 +859,10 @@ fn replace_img_tag_src_with_base64(img_tag: &str, base_dir: Option<&Path>) -> St
             if let Some(val_end_rel) = img_tag[val_start..].find(quote) {
                 let val_end = val_start + val_end_rel;
                 let src_val = &img_tag[val_start..val_end];
-                if let Some(data_uri) = resolve_image_to_data_uri(src_val, base_dir) {
-                    let mut new_tag = String::with_capacity(img_tag.len() + data_uri.len());
+                if let Some(new_src) = resolve_image_src(src_val, base_dir, mode) {
+                    let mut new_tag = String::with_capacity(img_tag.len() + new_src.len());
                     new_tag.push_str(&img_tag[..val_start]);
-                    new_tag.push_str(&data_uri);
+                    new_tag.push_str(&new_src);
                     new_tag.push_str(&img_tag[val_end..]);
                     return new_tag;
                 }
@@ -1123,6 +1226,7 @@ fn render_markdown_chunk(
     base_dir: Option<&Path>,
     code_block_counter: &mut usize,
     enable_code_copy: bool,
+    image_mode: ImageMode,
 ) -> String {
     let preprocessed = preprocess_cjk_emphasis(markdown);
 
@@ -1148,7 +1252,7 @@ fn render_markdown_chunk(
                 id,
             }) => {
                 // Markdown 画像記法 `![alt](path.jpg)` のローカル画像を Base64 Data URI に変換
-                let new_url = resolve_image_to_data_uri(&dest_url, base_dir)
+                let new_url = resolve_image_src(&dest_url, base_dir, image_mode)
                     .map( Into::into)
                     .unwrap_or(dest_url);
                 events.push(Event::Start(Tag::Image {
@@ -4411,5 +4515,52 @@ title: 発表者ビューテスト
         assert!(!alias_off_html.contains(r#"class="code-copy-btn""#));
         assert!(!alias_off_html.contains(r#"command="--copy""#));
         assert!(!alias_off_html.contains("navigator.clipboard.writeText"));
+    }
+
+    #[test]
+    fn test_preview_uses_asset_urls_and_export_restores_data_uris() {
+        let tmp = std::env::temp_dir().join(format!("lectern_asset_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("images dir")).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        fs::write(tmp.join("images dir").join("図 1.png"), png).unwrap();
+        let outside = std::env::temp_dir().join(format!("lectern_asset_out_{}.png", std::process::id()));
+        fs::write(&outside, png).unwrap();
+
+        let md = format!(
+            "![a](<images dir/図 1.png>)\n\n<img src=\"images dir/図 1.png\">\n\n![b]({})\n",
+            outside.display()
+        );
+
+        // プレビュー: base_dir 配下は asset URL、配下外は Data URI にフォールバック
+        let preview = compile_lecture_markdown_for_preview(&md, "document", None, Some(&tmp));
+        assert_eq!(preview.html.matches(ASSET_URL_PREFIX).count(), 2, "html={}", preview.html);
+        assert_eq!(preview.html.matches("data:image/png;base64,").count(), 1, "html={}", preview.html);
+
+        // 出力: プレビュー HTML 内の asset URL を元ファイルの Data URI に戻す
+        let exported = embed_local_images_in_html(&preview.html, Some(&tmp));
+        assert!(!exported.contains(ASSET_URL_PREFIX), "html={}", exported);
+        assert_eq!(exported.matches("data:image/png;base64,").count(), 3, "html={}", exported);
+
+        // 出力用コンパイルは従来どおり Data URI のみ
+        let doc = compile_lecture_markdown_with_options(&md, "document", None, Some(&tmp));
+        assert!(!doc.html.contains(ASSET_URL_PREFIX));
+
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn test_path_to_asset_url_matches_convert_file_src_encoding() {
+        let url = path_to_asset_url(Path::new("/Users/me/講義 #1/a(1).png"));
+        assert_eq!(
+            url,
+            format!(
+                "{}%2FUsers%2Fme%2F%E8%AC%9B%E7%BE%A9%20%231%2Fa(1).png",
+                ASSET_URL_PREFIX
+            )
+        );
+        let back = resolve_local_image_path(&url, None);
+        assert!(back.is_none(), "non-existent asset path must not resolve");
     }
 }

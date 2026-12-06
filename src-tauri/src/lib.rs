@@ -5,7 +5,7 @@ pub mod themes;
 
 use converter::{
     build_slideshow_html_with_base_dir, build_standalone_html_with_base_dir,
-    compile_lecture_markdown, compile_lecture_markdown_with_options, CompileResult,
+    compile_lecture_markdown, compile_lecture_markdown_for_preview, CompileResult,
 };
 use fs_ops::{
     create_directory, create_new_markdown, delete_entry, list_markdown_workspace, read_file_utf8,
@@ -15,12 +15,37 @@ use pdf::render_html_to_pdf;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::collections::HashSet;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
 use themes::{list_available_themes, resolve_theme_css, save_custom_theme_file, ThemeInfo};
 
 struct RecentWorkspacesMenuState(Mutex<Vec<String>>);
+
+/// プレビュー画像用に asset プロトコルのスコープへ追加済みのディレクトリ（重複登録を避ける）
+#[derive(Default)]
+struct AssetScopeState(Mutex<HashSet<PathBuf>>);
+
+/// プレビュー中の Markdown があるディレクトリ配下の画像を asset URL で読めるようにする
+fn allow_preview_asset_dir(app: &AppHandle, state: &AssetScopeState, dir: &Path) -> bool {
+    let Ok(canonical) = dir.canonicalize() else {
+        return false;
+    };
+    let Ok(mut allowed) = state.0.lock() else {
+        return false;
+    };
+    if allowed.contains(&canonical) {
+        return true;
+    }
+    match app.asset_protocol_scope().allow_directory(&canonical, true) {
+        Ok(()) => {
+            allowed.insert(canonical);
+            true
+        }
+        Err(_) => false,
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 struct MenuActionPayload {
@@ -296,6 +321,8 @@ fn delete_workspace_entry(target_path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn compile_markdown(
+    app: AppHandle,
+    asset_scope: State<'_, AssetScopeState>,
     markdown: String,
     mode: String,
     theme_id: Option<String>,
@@ -305,7 +332,20 @@ fn compile_markdown(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(Path::new);
-    compile_lecture_markdown_with_options(&markdown, &mode, theme_id.as_deref(), base_path)
+    // asset スコープに登録できたディレクトリ配下の画像だけを asset URL で参照し、
+    // それ以外（登録失敗時やディレクトリ外の画像）は従来どおり Data URI で埋め込む
+    let preview_base = base_path.filter(|dir| allow_preview_asset_dir(&app, &asset_scope, dir));
+    match preview_base {
+        Some(dir) => {
+            compile_lecture_markdown_for_preview(&markdown, &mode, theme_id.as_deref(), Some(dir))
+        }
+        None => converter::compile_lecture_markdown_with_options(
+            &markdown,
+            &mode,
+            theme_id.as_deref(),
+            base_path,
+        ),
+    }
 }
 
 #[tauri::command]
@@ -859,6 +899,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(RecentWorkspacesMenuState(Mutex::new(Vec::new())))
+        .manage(AssetScopeState::default())
         .setup(|app| {
             let menu = build_app_menu(app.handle(), &[])?;
             app.set_menu(menu)?;

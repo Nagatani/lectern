@@ -643,6 +643,23 @@ mermaid.initialize({
 
 let mermaidCounter = 0;
 
+/**
+ * Rendered Mermaid SVGs keyed by diagram source. The preview recompiles on every
+ * keystroke, so re-running mermaid.render() for unchanged diagrams is the main
+ * per-keystroke cost in diagram-heavy lectures. Oldest entries are evicted first.
+ */
+const MERMAID_SVG_CACHE_LIMIT = 64;
+const mermaidSvgCache = new Map<string, string>();
+
+function rememberMermaidSvg(code: string, svg: string): void {
+  mermaidSvgCache.delete(code);
+  mermaidSvgCache.set(code, svg);
+  if (mermaidSvgCache.size > MERMAID_SVG_CACHE_LIMIT) {
+    const oldest = mermaidSvgCache.keys().next().value;
+    if (oldest !== undefined) mermaidSvgCache.delete(oldest);
+  }
+}
+
 function getOrCreateMermaidSandbox(): HTMLDivElement {
   let sb = document.getElementById("mermaid-render-sandbox") as HTMLDivElement | null;
   if (!sb) {
@@ -692,10 +709,16 @@ async function renderMathAndDiagrams(
         block.querySelector("pre.mermaid")?.textContent ?? null
       );
       if (!code) continue;
+      const cachedSvg = mermaidSvgCache.get(code);
+      if (cachedSvg !== undefined) {
+        block.innerHTML = cachedSvg;
+        continue;
+      }
       try {
         mermaidCounter += 1;
         const id = `mermaid-svg-${Date.now()}-${mermaidCounter}`;
         const { svg } = await mermaid.render(id, code, sandbox);
+        rememberMermaidSvg(code, svg);
         if (isStale?.()) return;
         block.innerHTML = svg;
       } catch (err) {
@@ -726,16 +749,22 @@ function updateCursorPosIndicator(): void {
   elEditorCursorPos.textContent = `行 ${line}, 列 ${col}`;
 }
 
+let renderedLineNumberCount = -1;
+
 function updateLineNumbersAndStats(): void {
   const text = elEditor.value;
   const lines = text.split("\n").length;
   const chars = text.length;
 
-  const nums: string[] = [];
-  for (let i = 1; i <= lines; i++) {
-    nums.push(String(i));
+  // Rebuilding the gutter is O(lines); only do it when the line count actually changes
+  if (lines !== renderedLineNumberCount) {
+    const nums: string[] = [];
+    for (let i = 1; i <= lines; i++) {
+      nums.push(String(i));
+    }
+    elLineNumbers.textContent = nums.join("\n");
+    renderedLineNumberCount = lines;
   }
-  elLineNumbers.textContent = nums.join("\n");
   elEditorStats.textContent = `${lines} 行 · ${chars} 文字`;
   elEditorHighlight.innerHTML = highlightLectureMarkdown(text);
   elEditorHighlight.scrollTop = elEditor.scrollTop;
