@@ -12,6 +12,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 // Public Types
 // ============================================================================
 
+import { SVG_FILE_MD } from "./icons.ts";
+
 export interface EditorTabDocument {
   /** Normalized unique identifier (normalized file path). */
   id: string;
@@ -542,7 +544,7 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       const iconSpan = document.createElement("span");
       iconSpan.className = "editor-tab-icon";
       iconSpan.setAttribute("aria-hidden", "true");
-      iconSpan.textContent = "📄";
+      iconSpan.innerHTML = SVG_FILE_MD;
 
       const labelSpan = document.createElement("span");
       labelSpan.className = "editor-tab-label";

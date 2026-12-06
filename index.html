@@ -207,7 +207,7 @@
         <!-- Right Pane: Live Preview -->
         <section id="pane-preview" class="preview-pane" aria-label="リアルタイムプレビュー">
           <div class="preview-header">
-            <span class="preview-header-title">👁️ プレビュー</span>
+            <span class="preview-header-title">プレビュー</span>
             <div class="preview-header-actions">
               <button
                 type="button"
@@ -269,7 +269,7 @@
     <!-- Modal Dialog: Custom CSS Theme Editor -->
     <dialog id="modal-theme-editor" closedby="any" aria-labelledby="modal-theme-title">
       <form method="dialog" class="dialog-form dialog-wide">
-        <h2 id="modal-theme-title" class="dialog-title">🎨 カスタムCSS テーマ編集・保存</h2>
+        <h2 id="modal-theme-title" class="dialog-title">カスタム CSS テーマの編集・保存</h2>
         <p class="dialog-desc">
           プレビュー・HTML出力・PDF出力に共通適用されるCSSを編集できます。<code>themes/&lt;テーマID&gt;.css</code> として保存すると、いつでもドロップダウンやフロントマター (<code>theme: テーマID</code>) から呼び出せます。
         </p>
@@ -298,7 +298,7 @@
             一時適用のみ
           </button>
           <button type="submit" value="save-theme" class="btn btn-primary" title="themes/ フォルダに .css ファイルとして保存し適用">
-            💾 themesフォルダに保存して適用
+            themes フォルダに保存して適用
           </button>
         </div>
       </form>
@@ -311,7 +311,7 @@
     <!-- Modal Dialog: Lecture Markdown Syntax Guide -->
     <dialog id="modal-help" closedby="any" aria-labelledby="modal-help-title">
       <form method="dialog" class="dialog-form dialog-wide">
-        <h2 id="modal-help-title" class="dialog-title">📖 Lectern 講義資料記法ガイド</h2>
+        <h2 id="modal-help-title" class="dialog-title">Lectern 講義資料記法ガイド</h2>
         <div class="help-grid">
           <div class="help-card">
             <h3>1. フロントマター &amp; テーマ指定</h3>
@@ -369,7 +369,7 @@ $$</code></pre>
     <!-- Activity Log Modal Dialog (Moved from Status Bar to View Menu) -->
     <dialog id="modal-logs" class="modal-dialog modal-dialog-wide" closedby="any">
       <form method="dialog" class="dialog-form">
-        <h2 class="dialog-title">📋 アクティビティログ</h2>
+        <h2 class="dialog-title">アクティビティログ</h2>
         <p class="dialog-desc">ファイルの読み込み・保存・HTML/PDF出力・エラーなどの操作履歴（最新200件）</p>
         <div id="activity-log-list" class="activity-log-list" role="log" aria-live="polite"></div>
         <div class="dialog-actions">
@@ -426,7 +426,7 @@ $$</code></pre>
     <!-- Self-Update Modal Dialog (GitHub Releases via tauri-plugin-updater) -->
     <dialog id="modal-updater" class="modal-dialog" closedby="any">
       <form method="dialog" class="dialog-form">
-        <h2 id="updater-title" class="dialog-title">🔄 アップデートの確認</h2>
+        <h2 id="updater-title" class="dialog-title">アップデートの確認</h2>
         <p id="updater-message" class="dialog-desc">最新バージョンを確認しています...</p>
         <pre id="updater-notes" class="updater-notes" hidden></pre>
         <div id="updater-progress-wrap" class="updater-progress-wrap" hidden>

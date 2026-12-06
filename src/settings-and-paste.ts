@@ -160,7 +160,7 @@ function buildSettingsDialogElement(): HTMLDialogElement {
     <div class="settings-modal-shell">
       <header class="settings-modal-header">
         <div class="settings-modal-title-group">
-          <h2 id="modal-settings-title" class="settings-modal-title">⚙️ 環境設定</h2>
+          <h2 id="modal-settings-title" class="settings-modal-title">環境設定</h2>
           <p class="settings-modal-subtitle">変更はリアルタイムでエディタへ反映・自動保存されます</p>
         </div>
         <button type="button" class="btn btn-icon" data-settings-close aria-label="環境設定を閉じる" title="閉じる (Esc)">✕</button>

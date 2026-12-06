@@ -1736,10 +1736,10 @@ async function getRenderedBodyHtml(mode: ExportMode): Promise<string> {
   return offscreen.innerHTML;
 }
 
-const EXPORT_COMMANDS: Record<ExportKind, { command: string; icon: string }> = {
-  html: { command: "export_lecture_html", icon: "🌐" },
-  pdf: { command: "export_lecture_pdf", icon: "📑" },
-  slideshow: { command: "export_lecture_slideshow_html", icon: "📽️" },
+const EXPORT_COMMANDS: Record<ExportKind, { command: string }> = {
+  html: { command: "export_lecture_html" },
+  pdf: { command: "export_lecture_pdf" },
+  slideshow: { command: "export_lecture_slideshow_html" },
 };
 
 interface ExportRunOptions {
@@ -1788,7 +1788,7 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
       updateExportMenuState();
     }
     setStatus(res.message);
-    showExportToast(`${EXPORT_COMMANDS[kind].icon} ${label}出力完了`, res.message, res.output_path);
+    showExportToast(`${label}出力完了`, res.message, res.output_path);
   } catch (err) {
     const detail = String(err);
     setStatus(`${label}出力エラー: ${detail}`);
@@ -2969,7 +2969,7 @@ async function setupUnsavedCloseGuard(): Promise<void> {
 async function checkForUpdatesFlow(manual: boolean): Promise<void> {
   if (manual) {
     pendingUpdate = null;
-    elUpdaterTitle.textContent = "🔄 アップデートの確認";
+    elUpdaterTitle.textContent = "アップデートの確認";
     elUpdaterMessage.textContent =
       "GitHub Releases (Nagatani/lectern) の最新バージョンを確認しています...";
     elUpdaterNotes.hidden = true;
@@ -2986,7 +2986,7 @@ async function checkForUpdatesFlow(manual: boolean): Promise<void> {
     const update = await check();
     if (update) {
       pendingUpdate = update;
-      elUpdaterTitle.textContent = `🎉 新しいバージョン v${update.version} が利用可能です`;
+      elUpdaterTitle.textContent = `新しいバージョン v${update.version} が利用可能です`;
       elUpdaterMessage.textContent = `現在のバージョン v${update.currentVersion} から v${update.version} へアップデートできます。`;
       const extractedNotes = extractUpdaterNotes(update.body);
       if (extractedNotes) {
@@ -3009,7 +3009,7 @@ async function checkForUpdatesFlow(manual: boolean): Promise<void> {
       btnUpdaterInstall.hidden = true;
       btnUpdaterInstall.disabled = true;
       if (manual) {
-        elUpdaterTitle.textContent = "✅ 最新バージョンです";
+        elUpdaterTitle.textContent = "最新バージョンです";
         elUpdaterMessage.textContent = "現在お使いの Lectern は最新バージョンです。";
         btnUpdaterClose.textContent = "閉じる";
         setStatus("アップデート確認完了: 最新バージョンです");

@@ -1,4 +1,5 @@
 import "./file-explorer.css";
+import { SVG_FILE_MD } from "./icons";
 
 // ============================================================================
 // Public Types
@@ -155,7 +156,6 @@ function getFileBadgeText(entry: ExplorerFileEntry): string {
 const SVG_CHEVRON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>`;
 const SVG_FOLDER_CLOSED = `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.75 3A1.75 1.75 0 0 0 0 4.75v6.5C0 12.216.784 13 1.75 13h12.5A1.75 1.75 0 0 0 16 11.25v-5.5A1.75 1.75 0 0 0 14.25 4H7.536a.75.75 0 0 1-.53-.22L5.97 2.743A1.75 1.75 0 0 0 4.732 2.25H1.75Z"/></svg>`;
 const SVG_FOLDER_OPEN = `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.75 2.5A1.75 1.75 0 0 0 0 4.25v7.5C0 12.716.784 13.5 1.75 13.5h11.6a1.75 1.75 0 0 0 1.675-1.242l1.2-3.95A1.25 1.25 0 0 0 15.03 6.7H3.6a1.25 1.25 0 0 0-1.196.888L1.25 11.35V4.25c0-.276.224-.5.5-.5h2.982c.133 0 .26.053.354.146l1.036 1.037c.281.281.662.439 1.06.439h6.318V5.5a1.5 1.5 0 0 0-1.5-1.5H7.536a.75.75 0 0 1-.53-.22L5.97 2.743A1.75 1.75 0 0 0 4.732 2.25H1.75Z"/></svg>`;
-const SVG_FILE_MD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9V2Z"/><path d="M9.5 2v3h3"/><path d="M5.5 10.5v-3l1.5 1.7 1.5-1.7v3"/></svg>`;
 const SVG_FILE_GENERIC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9V2Z"/><path d="M9.5 2v3h3"/></svg>`;
 const SVG_FILE_IMAGE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><circle cx="5.8" cy="6.2" r="1.1"/><path d="M14 10.8l-3.2-3.2-4.8 4.8"/></svg>`;
 const SVG_NEW_FILE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2h5.5l3 3v9h-8.5V2Z"/><path d="M9 2v3h3"/><path d="M7.75 7.5v4M5.75 9.5h4"/></svg>`;

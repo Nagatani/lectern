@@ -106,10 +106,16 @@
 }
 
 .editor-tab-icon {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
-  font-size: 12px;
-  line-height: 1;
-  opacity: 0.85;
+  color: var(--text-muted);
+}
+
+.editor-tab-icon svg {
+  width: 100%;
+  height: 100%;
 }
 
 .editor-tab-label {
