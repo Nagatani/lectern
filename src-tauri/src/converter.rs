@@ -10,8 +10,10 @@ use syntect::html::highlighted_html_for_string;
 use syntect::parsing::SyntaxSet;
 
 use crate::slide_layout::{
-    background_section_attrs, column_template, extract_background, extract_directives,
-    render_background, rewrite_image_keywords, split_columns, DirectiveState, SlideDirectives,
+    background_section_attrs, column_template, cover_background, cover_variant,
+    extract_background, extract_directives, render_background, render_cover_body,
+    rewrite_image_keywords, split_columns, CoverOptions, CoverText, DirectiveState,
+    SlideDirectives,
 };
 use crate::themes::{code_theme_for_theme, code_theme_from_css, CodeTheme};
 
@@ -53,6 +55,8 @@ pub struct FrontMatter {
     pub code_copy: bool,
     pub theme: Option<String>,
     pub mode: Option<String>,
+    /// スライド形式の表紙デザイン（`coverImage` など）
+    pub cover: CoverOptions,
 }
 
 impl Default for FrontMatter {
@@ -69,6 +73,7 @@ impl Default for FrontMatter {
             code_copy: true,
             theme: None,
             mode: None,
+            cover: CoverOptions::default(),
         }
     }
 }
@@ -325,15 +330,33 @@ pub fn compile_lecture_markdown_with_image_mode(
         ));
 
         if has_title_slide {
+            let cover_bg = cover_background(&meta.cover);
+            let (bg_classes, bg_style) = background_section_attrs(&cover_bg);
+            let mut classes = vec!["lecture-title-slide".to_string()];
+            classes.extend(bg_classes);
+            let background_html = if cover_bg.is_empty() {
+                String::new()
+            } else {
+                render_background(&cover_bg)
+            };
+            let cover_body = render_cover_body(&CoverText {
+                course: &meta.course,
+                title: &meta.title,
+                subtitle: &meta.subtitle,
+                author: &meta.author,
+                date: &meta.date,
+                description: &meta.description,
+            });
             final_html.push_str(&slide_section_html(&SlideSection {
                 idx: 0,
                 total: slide_count,
-                extra_classes: &["lecture-title-slide".to_string()],
+                extra_classes: &classes,
+                extra_attrs: &format!(r#" data-cover="{}""#, cover_variant(&meta.cover)),
                 directives: &directive_state.current(),
-                bg_style: None,
+                bg_style: bg_style.as_deref(),
                 speaker_note: "",
-                inner: &title_header_html,
-                background_html: "",
+                inner: &cover_body,
+                background_html: &background_html,
                 default_footer: &footer_label,
             }));
         }
@@ -385,6 +408,7 @@ pub fn compile_lecture_markdown_with_image_mode(
                 idx,
                 total: slide_count,
                 extra_classes: &bg_classes,
+                extra_attrs: "",
                 directives: &directives,
                 bg_style: bg_style.as_deref(),
                 speaker_note: &speaker_note,
@@ -437,6 +461,8 @@ struct SlideSection<'a> {
     idx: usize,
     total: usize,
     extra_classes: &'a [String],
+    /// `data-cover` など、先頭に空白を付けた追加属性
+    extra_attrs: &'a str,
     directives: &'a SlideDirectives,
     bg_style: Option<&'a str>,
     speaker_note: &'a str,
@@ -451,7 +477,7 @@ fn slide_section_html(s: &SlideSection) -> String {
     classes.extend(s.extra_classes.iter().cloned());
     classes.extend(d.classes.iter().cloned());
 
-    let mut attrs = String::new();
+    let mut attrs = s.extra_attrs.to_string();
     if let Some(layout) = &d.layout {
         attrs.push_str(&format!(r#" data-layout="{}""#, escape_html(layout)));
     }
@@ -530,6 +556,18 @@ fn parse_frontmatter(input: &str) -> (FrontMatter, String) {
             }
             "theme" if !val.is_empty() => {
                 meta.theme = Some(val);
+            }
+            "coverimage" | "cover_image" | "cover-image" if !val.is_empty() => {
+                meta.cover.image = Some(val);
+            }
+            "coverlayout" | "cover_layout" | "cover-layout" if !val.is_empty() => {
+                meta.cover.layout = Some(val);
+            }
+            "coveroverlay" | "cover_overlay" | "cover-overlay" if !val.is_empty() => {
+                meta.cover.overlay = Some(val);
+            }
+            "coverposition" | "cover_position" | "cover-position" if !val.is_empty() => {
+                meta.cover.position = Some(val);
             }
             _ => {}
         }
@@ -2061,7 +2099,7 @@ title: スピーカーノートテスト
         // Frontmatter 表紙スライド (1ページ目) + 本文2スライド = 3スライド
         assert_eq!(compiled.slide_count, 3);
         assert!(compiled.html.contains(
-            r#"<section class="lecture-slide lecture-title-slide" data-slide-index="0" aria-roledescription="スライド" aria-label="スライド 1 / 3"><header class="lecture-doc-header">"#
+            r#"<section class="lecture-slide lecture-title-slide" data-slide-index="0" aria-roledescription="スライド" aria-label="スライド 1 / 3" data-cover="plain"><div class="cover-body">"#
         ));
         assert!(
             compiled.html.contains(
@@ -2725,5 +2763,23 @@ title: 発表者ビューテスト
         assert!(!doc.contains("data-layout"));
         assert!(!doc.contains("slide-columns"));
         assert!(doc.contains(r#"<img src="https://example.com/a.png" alt="">"#));
+    }
+
+    #[test]
+    fn title_slide_uses_cover_image_options_only_on_the_cover() {
+        let md = "---\ntitle: 講義\ncoverImage: https://example.com/c.jpg\ncoverLayout: left:40%\ncoverPosition: center top\n---\n# 本文\n";
+        let html = compile_lecture_markdown(md, "slide").html;
+        assert!(html.contains(
+            r#"class="lecture-slide lecture-title-slide has-bg bg-split bg-split-left" data-slide-index="0""#
+        ));
+        assert!(html.contains(r#"data-cover="left""#));
+        assert!(html.contains("--bg-split:40%;"));
+        assert_eq!(html.matches("slide-bg-img").count(), 1, "背景は表紙だけ");
+        assert!(html.contains(r#"<h1 class="cover-title">講義</h1>"#));
+
+        // ドキュメント形式の見出しは従来どおり
+        let doc = compile_lecture_markdown(md, "document").html;
+        assert!(doc.contains(r#"<header class="lecture-doc-header">"#));
+        assert!(!doc.contains("slide-bg"));
     }
 }

@@ -315,6 +315,8 @@ pub(crate) struct BgImage {
     alt: String,
     fit: BgFit,
     filter: String,
+    /// `object-position`（表紙画像の `coverPosition`）
+    position: Option<String>,
 }
 
 /// 背景画像の集まりと、左右分割の指定
@@ -322,6 +324,8 @@ pub(crate) struct BgImage {
 pub(crate) struct Background {
     images: Vec<BgImage>,
     split: Option<(SplitSide, String)>,
+    /// 画像の上に重ねる暗いグラデーションの濃さ（0〜1、表紙の全面画像用）
+    overlay: Option<f32>,
 }
 
 impl Background {
@@ -546,6 +550,7 @@ pub(crate) fn extract_background(md: &str) -> (String, Background) {
                     alt: kw.alt,
                     fit: kw.fit.unwrap_or(BgFit::Cover),
                     filter: kw.filters.join(" "),
+                    position: None,
                 });
                 String::new()
             })
@@ -581,12 +586,18 @@ pub(crate) fn render_background(bg: &Background) -> String {
         if !img.filter.is_empty() {
             style.push_str(&format!("filter:{};", img.filter));
         }
+        if let Some(pos) = &img.position {
+            style.push_str(&format!("object-position:{pos};"));
+        }
         html.push_str(&format!(
             r#"<div class="slide-bg-cell"><img class="slide-bg-img" src="{}" alt="{}" style="{}"></div>"#,
             escape_html(&img.src),
             escape_html(&img.alt),
             style
         ));
+    }
+    if let Some(alpha) = bg.overlay {
+        html.push_str(&format!(r#"<div class="cover-overlay" style="opacity:{alpha:.2}"></div>"#));
     }
     html.push_str("</div>");
     html
@@ -718,6 +729,145 @@ pub(crate) fn column_template(count: usize, ratio: &[u32]) -> String {
         .map(|i| format!("minmax(0, {}fr)", ratio.get(i).copied().unwrap_or(1)))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+// ---------------------------------------------------------------------------
+// 表紙スライド（フロントマターから自動生成）
+// ---------------------------------------------------------------------------
+
+/// 表紙に載せる文字情報
+pub(crate) struct CoverText<'a> {
+    pub course: &'a str,
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub author: &'a str,
+    pub date: &'a str,
+    pub description: &'a str,
+}
+
+/// 表紙のデザイン指定（フロントマターの `coverImage` / `coverLayout` / `coverOverlay` / `coverPosition`）
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct CoverOptions {
+    pub image: Option<String>,
+    pub layout: Option<String>,
+    pub overlay: Option<String>,
+    pub position: Option<String>,
+}
+
+/// 表紙の配置: 全面画像 / 左右分割（画像側と幅）/ 画像なし
+#[derive(Debug, Clone, PartialEq)]
+enum CoverLayout {
+    Plain,
+    Full,
+    Split(SplitSide, String),
+}
+
+const DEFAULT_COVER_OVERLAY: f32 = 0.65;
+const DEFAULT_COVER_SPLIT: &str = "45%";
+
+fn parse_cover_layout(opts: &CoverOptions) -> CoverLayout {
+    if opts.image.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return CoverLayout::Plain;
+    }
+    let raw = opts.layout.as_deref().unwrap_or("full").trim().to_ascii_lowercase();
+    let (side, size) = match raw.split_once(':') {
+        Some((side, size)) => (side.trim(), Some(size.trim())),
+        None => (raw.as_str(), None),
+    };
+    let side = match side {
+        "left" => SplitSide::Left,
+        "right" => SplitSide::Right,
+        _ => return CoverLayout::Full,
+    };
+    let size = size
+        .and_then(css_length)
+        .filter(|s| s.ends_with('%'))
+        .unwrap_or_else(|| DEFAULT_COVER_SPLIT.to_string());
+    CoverLayout::Split(side, size)
+}
+
+/// `center top` / `50% 30%` のような `object-position` の値だけを通す
+fn sanitize_position(value: &str) -> Option<String> {
+    let v = value.trim();
+    (!v.is_empty()
+        && v.len() <= 32
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || " %.-".contains(c)))
+    .then(|| v.to_string())
+}
+
+/// 表紙の背景（画像が無ければ空）
+pub(crate) fn cover_background(opts: &CoverOptions) -> Background {
+    let layout = parse_cover_layout(opts);
+    let Some(src) = opts.image.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Background::default();
+    };
+    let overlay = match layout {
+        CoverLayout::Full => Some(
+            opts.overlay
+                .as_deref()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(DEFAULT_COVER_OVERLAY),
+        )
+        .filter(|v| *v > 0.0),
+        _ => None,
+    };
+    Background {
+        images: vec![BgImage {
+            src: strip_angle(src).to_string(),
+            alt: String::new(),
+            fit: BgFit::Cover,
+            filter: String::new(),
+            position: opts.position.as_deref().and_then(sanitize_position),
+        }],
+        split: match layout {
+            CoverLayout::Split(side, size) => Some((side, size)),
+            _ => None,
+        },
+        overlay,
+    }
+}
+
+/// 表紙の `<section>` に付ける `data-cover` の値
+pub(crate) fn cover_variant(opts: &CoverOptions) -> &'static str {
+    match parse_cover_layout(opts) {
+        CoverLayout::Plain => "plain",
+        CoverLayout::Full => "full",
+        CoverLayout::Split(SplitSide::Left, _) => "left",
+        CoverLayout::Split(SplitSide::Right, _) => "right",
+    }
+}
+
+/// 表紙の本文（講義名・タイトル・副題・著者・日付・概要）
+pub(crate) fn render_cover_body(t: &CoverText) -> String {
+    let mut html = String::from(r#"<div class="cover-body">"#);
+    if !t.course.is_empty() {
+        html.push_str(&format!(r#"<p class="cover-course">{}</p>"#, escape_html(t.course)));
+    }
+    if !t.title.is_empty() {
+        html.push_str(&format!(r#"<h1 class="cover-title">{}</h1>"#, escape_html(t.title)));
+    }
+    if !t.subtitle.is_empty() {
+        html.push_str(&format!(r#"<p class="cover-subtitle">{}</p>"#, escape_html(t.subtitle)));
+    }
+    if !t.author.is_empty() || !t.date.is_empty() {
+        html.push_str(r#"<div class="cover-rule" aria-hidden="true"></div><p class="cover-meta">"#);
+        if !t.author.is_empty() {
+            html.push_str(&format!(r#"<span class="cover-author">{}</span>"#, escape_html(t.author)));
+        }
+        if !t.date.is_empty() {
+            html.push_str(&format!(r#"<span class="cover-date">{}</span>"#, escape_html(t.date)));
+        }
+        html.push_str("</p>");
+    }
+    if !t.description.is_empty() {
+        html.push_str(&format!(
+            r#"<p class="cover-description">{}</p>"#,
+            escape_html(t.description)
+        ));
+    }
+    html.push_str("</div>");
+    html
 }
 
 #[cfg(test)]
@@ -859,5 +1009,60 @@ mod tests {
         assert!(!d.paginate);
         assert_eq!(d.classes, vec!["lead"]);
         assert_eq!(d.layout, None);
+    }
+
+    #[test]
+    fn cover_variants_and_background() {
+        let none = CoverOptions::default();
+        assert_eq!(cover_variant(&none), "plain");
+        assert!(cover_background(&none).is_empty());
+
+        let full = CoverOptions {
+            image: Some("img/campus.jpg".into()),
+            overlay: Some("0.7".into()),
+            position: Some("center top".into()),
+            ..Default::default()
+        };
+        assert_eq!(cover_variant(&full), "full");
+        let html = render_background(&cover_background(&full));
+        assert!(html.contains(r#"src="img/campus.jpg""#));
+        assert!(html.contains("object-position:center top;"));
+        assert!(html.contains(r#"<div class="cover-overlay" style="opacity:0.70"></div>"#));
+
+        let split = CoverOptions {
+            image: Some("a.png".into()),
+            layout: Some("right:40%".into()),
+            position: Some("x;y".into()),
+            ..Default::default()
+        };
+        assert_eq!(cover_variant(&split), "right");
+        let bg = cover_background(&split);
+        assert_eq!(bg.split, Some((SplitSide::Right, "40%".into())));
+        let html = render_background(&bg);
+        assert!(!html.contains("cover-overlay"), "分割では暗くしない");
+        assert!(!html.contains("object-position"), "不正な値は捨てる");
+
+        let left_default = CoverOptions {
+            image: Some("a.png".into()),
+            layout: Some("left".into()),
+            ..Default::default()
+        };
+        assert_eq!(cover_background(&left_default).split, Some((SplitSide::Left, "45%".into())));
+    }
+
+    #[test]
+    fn cover_body_escapes_and_skips_empty_fields() {
+        let html = render_cover_body(&CoverText {
+            course: "特論",
+            title: "A<B>",
+            subtitle: "",
+            author: "担当",
+            date: "",
+            description: "",
+        });
+        assert_eq!(
+            html,
+            r#"<div class="cover-body"><p class="cover-course">特論</p><h1 class="cover-title">A&lt;B&gt;</h1><div class="cover-rule" aria-hidden="true"></div><p class="cover-meta"><span class="cover-author">担当</span></p></div>"#
+        );
     }
 }
