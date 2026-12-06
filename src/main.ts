@@ -1149,7 +1149,7 @@ function setupEditorTabBar(): EditorTabBarController {
     onConfirmCloseDirty: async (tab) => {
       const choice = await confirmUnsavedBeforeClose({
         fileName: tab.fileName,
-        actionLabel: "タブを閉じる",
+        action: "close-tab",
       });
       if (choice === "discard") sessionStore.clearBackup(tab.filePath);
       return choice;
@@ -2810,14 +2810,23 @@ function confirmOverwriteExternalChange(fileName: string): Promise<boolean> {
   });
 }
 
+const UNSAVED_PROMPT_TEXT = {
+  "close-tab": { before: "タブを閉じる", verb: "閉じる" },
+  quit: { before: "終了する", verb: "終了" },
+} as const;
+
 function confirmUnsavedBeforeClose(opts?: {
   fileName?: string;
-  actionLabel?: string;
+  action?: keyof typeof UNSAVED_PROMPT_TEXT;
 }): Promise<"save" | "discard" | "cancel"> {
   return new Promise((resolve) => {
     const targetName = opts?.fileName || state.currentFileName || "無題のドキュメント";
-    const actionLabel = opts?.actionLabel || "終了";
-    modalUnsavedDesc.textContent = `「${targetName}」に未保存の変更があります。${actionLabel}する前に保存しますか？`;
+    const text = UNSAVED_PROMPT_TEXT[opts?.action ?? "quit"];
+    modalUnsavedDesc.textContent = `「${targetName}」に未保存の変更があります。${text.before}前に保存しますか？`;
+    const btnDiscard = modalUnsavedClose.querySelector<HTMLButtonElement>('button[value="discard"]');
+    const btnSave = modalUnsavedClose.querySelector<HTMLButtonElement>('button[value="save"]');
+    if (btnDiscard) btnDiscard.textContent = `保存せずに${text.verb}`;
+    if (btnSave) btnSave.textContent = `保存して${text.verb}`;
     modalUnsavedClose.returnValue = "";
 
     const onClose = () => {
@@ -2878,7 +2887,7 @@ async function setupUnsavedCloseGuard(): Promise<void> {
             : dirtyTabs[0]?.fileName || state.currentFileName || "無題のドキュメント";
         const choice = await confirmUnsavedBeforeClose({
           fileName: label,
-          actionLabel: "終了",
+          action: "quit",
         });
         if (choice === "save") {
           const allSaved = await saveAllDirtyTabs();
