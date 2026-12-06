@@ -9,6 +9,8 @@ use syntect::highlighting::ThemeSet;
 use syntect::html::highlighted_html_for_string;
 use syntect::parsing::SyntaxSet;
 
+use crate::themes::{code_theme_for_theme, code_theme_from_css, CodeTheme};
+
 /// ビルド時に `.woff2` フォントまで Base64 インライン化された完全自己完結の KaTeX CSS
 const INLINED_KATEX_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/katex_standalone.css"));
 
@@ -160,7 +162,14 @@ pub fn compile_lecture_markdown_with_options(
     active_theme: Option<&str>,
     base_dir: Option<&Path>,
 ) -> CompileResult {
-    compile_lecture_markdown_with_image_mode(markdown, mode, active_theme, base_dir, ImageMode::DataUri)
+    compile_lecture_markdown_with_image_mode(
+        markdown,
+        mode,
+        active_theme,
+        base_dir,
+        ImageMode::DataUri,
+        None,
+    )
 }
 
 /// ライブプレビュー用: `base_dir` 配下のローカル画像を asset URL で参照する（Base64 化しない）
@@ -169,16 +178,31 @@ pub fn compile_lecture_markdown_for_preview(
     mode: &str,
     active_theme: Option<&str>,
     base_dir: Option<&Path>,
+    code_theme: Option<CodeTheme>,
 ) -> CompileResult {
-    compile_lecture_markdown_with_image_mode(markdown, mode, active_theme, base_dir, ImageMode::AssetUrl)
+    compile_lecture_markdown_with_image_mode(
+        markdown,
+        mode,
+        active_theme,
+        base_dir,
+        ImageMode::AssetUrl,
+        code_theme,
+    )
 }
 
-fn compile_lecture_markdown_with_image_mode(
+/// フロントマターの `theme:` を返す（コンパイル前にテーマを判定したい場合用）
+pub fn frontmatter_theme(markdown: &str) -> Option<String> {
+    parse_frontmatter(markdown).0.theme
+}
+
+/// 画像の参照方法とコード配色を指定してコンパイルする（他の compile_* はこの薄いラッパー）
+pub fn compile_lecture_markdown_with_image_mode(
     markdown: &str,
     mode: &str,
     active_theme: Option<&str>,
     base_dir: Option<&Path>,
     image_mode: ImageMode,
+    code_theme: Option<CodeTheme>,
 ) -> CompileResult {
     let start = Instant::now();
     let (meta, body_md) = parse_frontmatter(markdown);
@@ -200,11 +224,8 @@ fn compile_lecture_markdown_with_image_mode(
         .filter(|s| !s.trim().is_empty())
         .or(meta.theme.as_deref())
         .unwrap_or("handout");
-    let is_light_code_theme = matches!(
-        effective_theme,
-        "handout" | "academic" | "sunset-warm"
-    );
-    let theme = if is_light_code_theme {
+    let code_theme = code_theme.unwrap_or_else(|| code_theme_for_theme(None, effective_theme));
+    let theme = if code_theme == CodeTheme::Light {
         &ts.themes["InspiredGitHub"]
     } else {
         &ts.themes["base16-ocean.dark"]
@@ -1508,7 +1529,14 @@ fn build_standalone_html_parts(
     theme_css: Option<&str>,
     base_dir: Option<&Path>,
 ) -> (String, String) {
-    let compiled = compile_lecture_markdown_with_options(markdown, mode, theme_id, base_dir);
+    let compiled = compile_lecture_markdown_with_image_mode(
+        markdown,
+        mode,
+        theme_id,
+        base_dir,
+        ImageMode::DataUri,
+        theme_css.and_then(code_theme_from_css),
+    );
     let raw_body = rendered_body_html
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&compiled.html);
@@ -2122,7 +2150,7 @@ title: 発表者ビューテスト
         );
 
         // プレビュー: base_dir 配下は asset URL、配下外は Data URI にフォールバック
-        let preview = compile_lecture_markdown_for_preview(&md, "document", None, Some(&tmp));
+        let preview = compile_lecture_markdown_for_preview(&md, "document", None, Some(&tmp), None);
         assert_eq!(preview.html.matches(ASSET_URL_PREFIX).count(), 2, "html={}", preview.html);
         assert_eq!(preview.html.matches("data:image/png;base64,").count(), 1, "html={}", preview.html);
 

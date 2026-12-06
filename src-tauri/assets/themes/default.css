@@ -1,4 +1,5 @@
 /* Theme: Modern (モダン・サンセリフ) */
+/* lectern-code-theme: dark — コードブロックの配色 (light / dark) */
 .lecture-render-root,
 .lecture-render-root .lecture-slide {
   background-color: #ffffff !important;

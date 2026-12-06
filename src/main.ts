@@ -788,6 +788,7 @@ async function compileCurrentMarkdown(syncThemeFromFrontmatter = true): Promise<
         mode: state.mode,
         themeId: syncThemeFromFrontmatter ? null : state.currentThemeId,
         baseDir: getCurrentBaseDir(),
+        workspacePath: state.workspacePath || null,
       });
       if (gen !== compileGeneration) return;
 
@@ -1395,6 +1396,7 @@ async function getRenderedSlideBodyHtml(): Promise<string> {
     mode: "slide",
     themeId: state.currentThemeId,
     baseDir: getCurrentBaseDir(),
+    workspacePath: state.workspacePath || null,
   });
   const offscreen = document.createElement("div");
   offscreen.innerHTML = sanitizePreviewHtml(res.html);

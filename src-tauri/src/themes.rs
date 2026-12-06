@@ -21,6 +21,77 @@ pub const THEME_CHALKBOARD_CSS: &str = include_str!("../assets/themes/chalkboard
 
 pub const THEME_MIDNIGHT_CSS: &str = include_str!("../assets/themes/midnight.css");
 
+/// コードブロックのシンタックスハイライト配色
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeTheme {
+    Light,
+    Dark,
+}
+
+/// テーマ CSS 内の宣言 `lectern-code-theme: light|dark`（コメント内に書く）を読み取る
+pub fn code_theme_from_css(css: &str) -> Option<CodeTheme> {
+    const KEY: &str = "lectern-code-theme";
+    let mut rest = css;
+    while let Some(idx) = rest.find(KEY) {
+        let after = rest[idx + KEY.len()..].trim_start();
+        if let Some(value) = after.strip_prefix(':') {
+            let word: String = value
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
+            match word.to_ascii_lowercase().as_str() {
+                "light" => return Some(CodeTheme::Light),
+                "dark" => return Some(CodeTheme::Dark),
+                _ => {}
+            }
+        }
+        rest = &rest[idx + KEY.len()..];
+    }
+    None
+}
+
+/// テーマ ID からコードブロック配色を決める。
+/// 1. 内蔵テーマ → その CSS の宣言
+/// 2. ワークスペースの `themes/<id>.css`（`local-<id>` は `<id>.css`）→ その宣言
+/// 3. 宣言がない場合: 旧来の明色テーマ名 (`sunset-warm`) は light、それ以外は dark
+pub fn code_theme_for_theme(workspace_path: Option<&Path>, theme_id: &str) -> CodeTheme {
+    let id = theme_id.trim().trim_end_matches(".css");
+    let is_local_override = id.starts_with("local-");
+    if !is_local_override {
+        if let Some(builtin) = builtin_themes()
+            .into_iter()
+            .find(|t| t.id.eq_ignore_ascii_case(id))
+        {
+            if let Some(ct) = code_theme_from_css(&builtin.css) {
+                return ct;
+            }
+        }
+    }
+
+    let file_stem = id.strip_prefix("local-").unwrap_or(id);
+    let is_safe_stem = !file_stem.is_empty()
+        && !file_stem.contains(['/', '\\'])
+        && file_stem != "."
+        && file_stem != "..";
+    if let (Some(ws), true) = (workspace_path, is_safe_stem) {
+        let css_path = ws.join("themes").join(format!("{}.css", file_stem));
+        if let Some(ct) = fs::read_to_string(css_path)
+            .ok()
+            .as_deref()
+            .and_then(code_theme_from_css)
+        {
+            return ct;
+        }
+    }
+
+    if file_stem.eq_ignore_ascii_case("sunset-warm") {
+        CodeTheme::Light
+    } else {
+        CodeTheme::Dark
+    }
+}
+
 pub fn builtin_themes() -> Vec<ThemeInfo> {
     vec![
         ThemeInfo {
@@ -154,10 +225,30 @@ pub fn save_custom_theme_file(
 }
 
 /// 指定されたテーマID（または直接の `.css` パス）と追加インラインCSSから、最終的なテーマCSSを解決する
+/// テーマ ID（内蔵 / ワークスペースの `themes/*.css`）からテーマ CSS を解決する。
+/// フロントマターの `theme:` は他人の書いた Markdown からも来るため、ここではファイルパスとして解釈しない
 pub fn resolve_theme_css(
+    workspace_path: Option<&Path>,
+    theme_id: Option<&str>,
+    extra_custom_css: Option<&str>,
+) -> (String, String) {
+    resolve_theme_css_impl(workspace_path, theme_id, extra_custom_css, false)
+}
+
+/// CLI 用: `--theme` に `.css` ファイルのパスも指定できる（相対パスはカレントディレクトリ基準）
+pub fn resolve_theme_css_allowing_path(
     workspace_path: Option<&Path>,
     theme_id_or_path: Option<&str>,
     extra_custom_css: Option<&str>,
+) -> (String, String) {
+    resolve_theme_css_impl(workspace_path, theme_id_or_path, extra_custom_css, true)
+}
+
+fn resolve_theme_css_impl(
+    workspace_path: Option<&Path>,
+    theme_id_or_path: Option<&str>,
+    extra_custom_css: Option<&str>,
+    allow_file_path: bool,
 ) -> (String, String) {
     let requested = theme_id_or_path
         .map(|s| s.trim())
@@ -169,7 +260,7 @@ pub fn resolve_theme_css(
 
     // 1. 直接存在する .css ファイルパスが指定された場合 (CLI等)
     let direct_path = Path::new(requested);
-    if direct_path.exists() && direct_path.is_file() {
+    if allow_file_path && direct_path.is_file() {
         if let Ok(c) = fs::read_to_string(direct_path) {
             resolved_css = c;
             resolved_id = direct_path
@@ -207,6 +298,53 @@ pub fn resolve_theme_css(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_file_paths_are_only_honored_for_the_cli() {
+        let tmp = std::env::temp_dir().join(format!("lectern_theme_path_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let css_path = tmp.join("secret.css");
+        fs::write(&css_path, ".x { color: red; }").unwrap();
+        let path_str = css_path.to_string_lossy().to_string();
+
+        // GUI / frontmatter: a path is not read, falls back to the default theme
+        let (id, css) = resolve_theme_css(None, Some(&path_str), None);
+        assert_eq!(id, "handout");
+        assert!(!css.contains(".x { color: red; }"));
+
+        // CLI: explicit --theme path is allowed
+        let (id, css) = resolve_theme_css_allowing_path(None, Some(&path_str), None);
+        assert_eq!(id, "secret");
+        assert!(css.contains(".x { color: red; }"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn code_theme_follows_css_declaration_with_legacy_fallbacks() {
+        assert_eq!(code_theme_from_css("/* lectern-code-theme: light */"), Some(CodeTheme::Light));
+        assert_eq!(code_theme_from_css("/* lectern-code-theme:DARK */"), Some(CodeTheme::Dark));
+        assert_eq!(code_theme_from_css("/* nothing here */"), None);
+        assert_eq!(code_theme_from_css("/* lectern-code-theme: blue */"), None);
+
+        assert_eq!(code_theme_for_theme(None, "handout"), CodeTheme::Light);
+        assert_eq!(code_theme_for_theme(None, "academic"), CodeTheme::Light);
+        assert_eq!(code_theme_for_theme(None, "midnight"), CodeTheme::Dark);
+        assert_eq!(code_theme_for_theme(None, "default"), CodeTheme::Dark);
+        assert_eq!(code_theme_for_theme(None, "sunset-warm"), CodeTheme::Light);
+        assert_eq!(code_theme_for_theme(None, "unknown-custom"), CodeTheme::Dark);
+
+        let tmp = std::env::temp_dir().join(format!("lectern_code_theme_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("themes")).unwrap();
+        fs::write(tmp.join("themes").join("paper.css"), "/* lectern-code-theme: light */").unwrap();
+        fs::write(tmp.join("themes").join("handout.css"), "/* lectern-code-theme: dark */").unwrap();
+        assert_eq!(code_theme_for_theme(Some(&tmp), "paper"), CodeTheme::Light);
+        assert_eq!(code_theme_for_theme(Some(&tmp), "local-handout"), CodeTheme::Dark);
+        assert_eq!(code_theme_for_theme(Some(&tmp), "handout"), CodeTheme::Light, "built-in wins");
+        assert_eq!(code_theme_for_theme(Some(&tmp), "../paper"), CodeTheme::Dark, "no traversal");
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn builtin_handout_is_not_shadowed_by_workspace_file_and_no_auto_create() {

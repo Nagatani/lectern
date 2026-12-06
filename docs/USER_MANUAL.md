@@ -474,6 +474,9 @@ Lectern のエディタは、すべての編集操作（置換・行操作・イ
 > [!NOTE]
 > ワークスペースを開くだけで勝手に `themes/` フォルダが作成されることはありません。また、`themes/handout.css` のように内蔵テーマと同名のファイルが存在する場合でも、アプリ内蔵の最新定義を上書きせず `local-handout` として別途選択できる安全な仕様になっています。
 
+> [!TIP]
+> **コードブロックの配色**は、テーマ CSS 内に `/* lectern-code-theme: light */`（または `dark`）というコメントを書くことで指定できます（書かない場合は暗色）。内蔵テーマでは Handout と Academic が `light`、Modern・Chalkboard・Midnight が `dark` です。
+
 ---
 
 ## 6. 出力機能

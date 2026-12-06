@@ -5,7 +5,7 @@ pub mod themes;
 
 use converter::{
     build_slideshow_html_with_base_dir, build_standalone_html_with_base_dir,
-    compile_lecture_markdown, compile_lecture_markdown_for_preview, CompileResult,
+    compile_lecture_markdown, CompileResult, ImageMode,
 };
 use fs_ops::{
     create_directory, create_new_markdown, delete_entry, list_markdown_workspace, read_file_utf8,
@@ -351,25 +351,42 @@ fn compile_markdown(
     mode: String,
     theme_id: Option<String>,
     base_dir: Option<String>,
+    workspace_path: Option<String>,
 ) -> CompileResult {
     let base_path = base_dir
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(Path::new);
+    let workspace = workspace_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(Path::new);
+
+    // コードブロック配色は、表示テーマ（指定 → フロントマター → handout）の CSS 宣言で決める
+    let effective_theme = theme_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| converter::frontmatter_theme(&markdown))
+        .unwrap_or_else(|| "handout".to_string());
+    let code_theme = themes::code_theme_for_theme(workspace, &effective_theme);
+
     // asset スコープに登録できたディレクトリ配下の画像だけを asset URL で参照し、
-    // それ以外（登録失敗時やディレクトリ外の画像）は従来どおり Data URI で埋め込む
-    let preview_base = base_path.filter(|dir| allow_preview_asset_dir(&app, &asset_scope, dir));
-    match preview_base {
-        Some(dir) => {
-            compile_lecture_markdown_for_preview(&markdown, &mode, theme_id.as_deref(), Some(dir))
-        }
-        None => converter::compile_lecture_markdown_with_options(
-            &markdown,
-            &mode,
-            theme_id.as_deref(),
-            base_path,
-        ),
-    }
+    // それ以外（登録失敗時やディレクトリ外の画像）は Data URI で埋め込む
+    let asset_scope_ready =
+        base_path.is_some_and(|dir| allow_preview_asset_dir(&app, &asset_scope, dir));
+    let image_mode = if asset_scope_ready {
+        ImageMode::AssetUrl
+    } else {
+        ImageMode::DataUri
+    };
+    converter::compile_lecture_markdown_with_image_mode(
+        &markdown,
+        &mode,
+        theme_id.as_deref(),
+        base_path,
+        image_mode,
+        Some(code_theme),
+    )
 }
 
 #[tauri::command]

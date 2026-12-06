@@ -4,7 +4,7 @@
 use lectern_lib::converter::{build_standalone_html_with_base_dir, compile_lecture_markdown};
 use lectern_lib::fs_ops::{read_file_utf8, write_file_utf8};
 use lectern_lib::pdf::render_html_to_pdf;
-use lectern_lib::themes::resolve_theme_css;
+use lectern_lib::themes::{resolve_theme_css, resolve_theme_css_allowing_path};
 use std::path::PathBuf;
 
 fn main() {
@@ -72,8 +72,11 @@ fn run_cli(cli_args: &[String]) -> Result<(), String> {
     let md = read_file_utf8(&input_path)?;
     let compiled = compile_lecture_markdown(&md, &mode);
     let ws_dir = input_path.parent();
-    let requested_theme = cli_theme.as_deref().or(compiled.theme.as_deref());
-    let (resolved_id, resolved_css) = resolve_theme_css(ws_dir, requested_theme, None);
+    // ファイルパス指定は明示的な --theme のみ許可（フロントマターの theme: はテーマ ID として扱う）
+    let (resolved_id, resolved_css) = match cli_theme.as_deref() {
+        Some(theme) => resolve_theme_css_allowing_path(ws_dir, Some(theme), None),
+        None => resolve_theme_css(ws_dir, compiled.theme.as_deref(), None),
+    };
 
     let full_html = build_standalone_html_with_base_dir(
         &md,

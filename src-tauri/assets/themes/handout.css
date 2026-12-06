@@ -1,4 +1,5 @@
 /* Theme: Handout (講義レジュメ・角ゴ見出し＋明朝本文) */
+/* lectern-code-theme: light — コードブロックの配色 (light / dark) */
 
 /* ドキュメントモードでは外側の背景・カード枠をなくし、白地ベースでゆったり読めるレイアウトにする */
 body.mode-document.theme-handout,

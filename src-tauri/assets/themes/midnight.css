@@ -1,4 +1,5 @@
 /* Theme: Midnight (ダーク・プロジェクター) */
+/* lectern-code-theme: dark — コードブロックの配色 (light / dark) */
 .lecture-render-root,
 .lecture-render-root .lecture-slide {
   background-color: #0f172a !important;
