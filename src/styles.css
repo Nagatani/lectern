@@ -1978,6 +1978,7 @@ dialog::backdrop {
 
 .toast-message {
   margin: 0;
+  white-space: pre-line;
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-muted);
@@ -2144,4 +2145,28 @@ dialog::backdrop {
   overflow: auto;
   font-size: 13px;
   line-height: 1.7;
+}
+
+/* Missing local images (preview only; removed from exports) */
+.lecture-render-root img.preview-missing-image {
+  display: none;
+}
+
+.lecture-render-root .preview-missing-image-note {
+  display: inline-block;
+  margin: 4px 0;
+  padding: 6px 10px;
+  border: 1px dashed #dc2626;
+  border-radius: 6px;
+  color: #b91c1c;
+  background-color: rgba(220, 38, 38, 0.06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.status-btn.status-warning {
+  color: #dc2626;
+  font-weight: 600;
 }

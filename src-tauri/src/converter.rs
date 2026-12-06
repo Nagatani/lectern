@@ -31,6 +31,8 @@ pub struct CompileResult {
     pub theme: Option<String>,
     /// フロントマターの `mode:`（"document" / "slide"、未指定なら None）
     pub mode: Option<String>,
+    /// 見つからなかったローカル画像の参照（`src` に書かれたままの値、重複なし）
+    pub missing_images: Vec<String>,
     pub elapsed_ms: u128,
 }
 
@@ -371,6 +373,11 @@ pub fn compile_lecture_markdown_with_image_mode(
 
     // HTMLタグ `<img src="...">` で直書きされたローカル画像も Base64 Data URI に変換
     let final_html = rewrite_local_images_in_html(&final_html, base_dir, image_mode);
+    let missing_images = if base_dir.is_some() {
+        find_unresolved_local_images(&final_html)
+    } else {
+        Vec::new()
+    };
     let elapsed_ms = start.elapsed().as_millis();
 
     CompileResult {
@@ -383,6 +390,7 @@ pub fn compile_lecture_markdown_with_image_mode(
         date: meta.date,
         theme: meta.theme,
         mode: meta.mode,
+        missing_images,
         elapsed_ms,
     }
 }
@@ -1026,6 +1034,61 @@ pub fn rewrite_local_images_in_html(
 
     result.push_str(rest);
     result
+}
+
+/// 画像の書き換え後も `src` がローカルパスのまま残っている `<img>`（= ファイルが見つからなかった画像）を集める。
+/// `data:` / `http(s):` / asset URL などスキーム付きの参照と `//host/...` は対象外（`file:` は対象）
+pub fn find_unresolved_local_images(html: &str) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    let mut rest = html;
+    while let Some(idx) = rest.find("<img") {
+        let after = &rest[idx..];
+        let Some(end) = after.find('>') else { break };
+        let tag = &after[..=end];
+        rest = &after[end + 1..];
+        let Some(src) = img_tag_src(tag) else {
+            continue;
+        };
+        let src = src.trim();
+        if src.is_empty() || src.starts_with("//") || src.starts_with('#') {
+            continue;
+        }
+        let has_scheme = src.split_once(':').is_some_and(|(scheme, _)| {
+            scheme.len() > 1
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        });
+        if has_scheme && !src.to_ascii_lowercase().starts_with("file:") {
+            continue;
+        }
+        let decoded = html_unescape_attr(src);
+        if !missing.contains(&decoded) {
+            missing.push(decoded);
+        }
+    }
+    missing
+}
+
+fn img_tag_src(tag: &str) -> Option<&str> {
+    for pattern in [" src=\"", " src='"] {
+        if let Some(start) = tag.find(pattern) {
+            let quote = pattern.chars().last()?;
+            let val_start = start + pattern.len();
+            let len = tag[val_start..].find(quote)?;
+            return Some(&tag[val_start..val_start + len]);
+        }
+    }
+    None
+}
+
+fn html_unescape_attr(value: &str) -> String {
+    value
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 fn replace_img_tag_src(img_tag: &str, base_dir: Option<&Path>, mode: ImageMode) -> String {
@@ -2517,5 +2580,28 @@ title: 発表者ビューテスト
             slide.matches("Intro to").count() >= 2,
             "slides keep the heading"
         );
+    }
+
+    #[test]
+    fn test_missing_local_images_are_reported() {
+        let tmp = std::env::temp_dir().join(format!("lectern_missing_img_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("ok.png"),
+            [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+        )
+        .unwrap();
+        let md = "![a](ok.png)\n\n![b](images/nope.png)\n\n![c](https://example.com/x.png)\n\n<img src=\"raw missing.jpg\">\n\n![d](images/nope.png)\n";
+        let res = compile_lecture_markdown_with_options(md, "document", None, Some(&tmp));
+        assert_eq!(
+            res.missing_images,
+            vec!["images/nope.png", "raw missing.jpg"]
+        );
+
+        // base_dir が無い（未保存の新規ファイルなど）場合は判定しない
+        let res = compile_lecture_markdown(md, "document");
+        assert!(res.missing_images.is_empty());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

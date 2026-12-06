@@ -78,6 +78,7 @@ interface CompileResult {
   date: string;
   theme: string | null;
   mode: RenderMode | null;
+  missing_images: string[];
   elapsed_ms: number;
 }
 
@@ -857,6 +858,8 @@ async function compileCurrentMarkdown(syncThemeFromFrontmatter = true): Promise<
       }
 
       elPreviewContent.innerHTML = sanitizePreviewHtml(res.html);
+      markMissingImages(elPreviewContent, res.missing_images ?? []);
+      updateMissingImagesIndicator(res.missing_images ?? []);
       elCompileTime.textContent = `レンダリング: ${res.elapsed_ms} ms`;
 
       await renderMathAndDiagrams(elPreviewContent, () => gen !== compileGeneration);
@@ -1696,8 +1699,50 @@ async function createNewFileFlow(initialContent: string | null = null): Promise<
 function getFullyRenderedPreviewHtml(): string {
   // Temporarily unhide all slides so exported HTML/PDF includes all slides
   const clone = elPreviewContent.cloneNode(true) as HTMLElement;
+  // プレビュー専用の「画像が見つかりません」表示は出力に含めない
+  clone.querySelectorAll(".preview-missing-image-note").forEach((n) => n.remove());
+  clone.querySelectorAll("img.preview-missing-image").forEach((img) => img.classList.remove("preview-missing-image"));
   clone.querySelectorAll(".lecture-slide").forEach((s) => s.classList.remove("hidden-slide"));
   return clone.innerHTML;
+}
+
+// ============================================================================
+// Missing local images
+// ============================================================================
+
+const elMissingImagesIndicator = document.getElementById("missing-images-indicator") as HTMLButtonElement | null;
+let currentMissingImages: string[] = [];
+
+/** 見つからなかった画像の直後に、プレビュー専用の注意書きを挿入する（出力時は取り除く） */
+function markMissingImages(root: HTMLElement, missing: string[]): void {
+  if (missing.length === 0) return;
+  const wanted = new Set(missing);
+  root.querySelectorAll<HTMLImageElement>("img").forEach((img) => {
+    const src = img.getAttribute("src") ?? "";
+    if (!wanted.has(src)) return;
+    img.classList.add("preview-missing-image");
+    const note = document.createElement("span");
+    note.className = "preview-missing-image-note";
+    note.setAttribute("role", "note");
+    note.textContent = `画像が見つかりません: ${src}`;
+    img.insertAdjacentElement("afterend", note);
+  });
+}
+
+function updateMissingImagesIndicator(missing: string[]): void {
+  currentMissingImages = missing;
+  if (!elMissingImagesIndicator) return;
+  elMissingImagesIndicator.hidden = missing.length === 0;
+  elMissingImagesIndicator.textContent = `画像が見つかりません: ${missing.length} 件`;
+}
+
+function showMissingImagesToast(title: string): void {
+  if (currentMissingImages.length === 0) return;
+  const shown = currentMissingImages.slice(0, 5).join("\n");
+  const more = currentMissingImages.length > 5 ? `\nほか ${currentMissingImages.length - 5} 件` : "";
+  showActionToast(title, `${shown}${more}\n（Markdown ファイルの場所からの相対パスで指定してください）`, {
+    variant: "error",
+  });
 }
 
 /** 指定モードで KaTeX / Mermaid までレンダリング済みの本文 HTML を返す（表示中と違うモードならオフスクリーンで生成） */
@@ -1771,6 +1816,7 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
     }
     setStatus(res.message);
     showExportToast(`${label}出力完了`, res.message, res.output_path);
+    showMissingImagesToast(`見つからない画像が ${currentMissingImages.length} 件あります（出力には含まれていません）`);
   } catch (err) {
     const detail = String(err);
     setStatus(`${label}出力エラー: ${detail}`);
@@ -3119,6 +3165,7 @@ async function initApp(): Promise<void> {
   );
   setupPaneLayoutAndResizers();
   setupExportMenu();
+  elMissingImagesIndicator?.addEventListener("click", () => showMissingImagesToast("見つからない画像"));
   void setupNativeMenuListener();
   void setupUnsavedCloseGuard();
   void setupExternalChangeReload();
