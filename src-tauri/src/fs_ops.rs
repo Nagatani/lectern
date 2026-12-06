@@ -16,13 +16,21 @@ pub struct FileEntry {
     pub extension: Option<String>,
 }
 
-/// プロジェクト同梱の `sample-lectures` またはユーザーの Documents/LectureMD-Studio をデフォルトワークスペースとして返す
+/// デフォルトのワークスペースを返す。
+/// - 開発ビルド (`cargo run` / `tauri dev`): リポジトリ同梱の `sample-lectures`
+/// - リリースビルド: `~/Documents/Lectern`（無ければ作成してサンプルを 1 つ置く）
+///
+/// `CARGO_MANIFEST_DIR` はビルドしたマシンのソースパスなので、リリースバイナリには埋め込まない
+/// （開発機でビルドした配布物が手元のリポジトリを開いてしまうのを防ぐ）
 pub fn resolve_default_workspace() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(parent) = manifest_dir.parent() {
-        let sample_dir = parent.join("sample-lectures");
-        if sample_dir.exists() {
-            return sample_dir;
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(parent) = manifest_dir.parent() {
+            let sample_dir = parent.join("sample-lectures");
+            if sample_dir.exists() {
+                return sample_dir;
+            }
         }
     }
 
