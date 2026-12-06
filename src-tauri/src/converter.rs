@@ -10,10 +10,9 @@ use syntect::html::highlighted_html_for_string;
 use syntect::parsing::SyntaxSet;
 
 use crate::slide_layout::{
-    background_section_attrs, column_template, cover_background, cover_variant,
-    extract_background, extract_directives, render_background, render_cover_body,
-    rewrite_image_keywords, split_columns, CoverOptions, CoverText, DirectiveState,
-    SlideDirectives,
+    background_section_attrs, column_template, cover_background, cover_variant, extract_background,
+    extract_directives, render_background, render_cover_body, rewrite_image_keywords,
+    split_columns, CoverOptions, CoverText, DirectiveState, SlideDirectives,
 };
 use crate::themes::{code_theme_for_theme, code_theme_from_css, CodeTheme};
 
@@ -56,7 +55,7 @@ pub struct FrontMatter {
     pub theme: Option<String>,
     pub mode: Option<String>,
     /// スライド形式の表紙デザイン（`coverImage` など）
-    pub cover: CoverOptions,
+    pub(crate) cover: CoverOptions,
 }
 
 impl Default for FrontMatter {
@@ -495,7 +494,10 @@ fn slide_section_html(s: &SlideSection) -> String {
         attrs.push_str(&format!(r#" style="{}""#, escape_html(&style)));
     }
     if !s.speaker_note.is_empty() {
-        attrs.push_str(&format!(r#" data-speaker-note="{}""#, escape_html(s.speaker_note)));
+        attrs.push_str(&format!(
+            r#" data-speaker-note="{}""#,
+            escape_html(s.speaker_note)
+        ));
     }
 
     let footer_label = d.footer.as_deref().unwrap_or(s.default_footer);
@@ -2750,13 +2752,19 @@ title: 発表者ビューテスト
         let html = compile_lecture_markdown(md, "slide").html;
         assert!(html.contains(r#"class="lecture-slide lead" data-slide-index="1""#));
         assert!(html.contains(r#"data-layout="cover""#));
-        assert!(!html.contains("layout: cover"), "ディレクティブのコメントは出力しない");
+        assert!(
+            !html.contains("layout: cover"),
+            "ディレクティブのコメントは出力しない"
+        );
         assert!(html.contains(r#"class="lecture-slide has-bg bg-split bg-split-left""#));
         assert!(html.contains("--bg-split:30%;"));
         assert!(html.contains(r#"<img class="slide-bg-img" src="https://example.com/a.png""#));
         assert!(html.contains(r#"grid-template-columns:minmax(0, 1fr) minmax(0, 2fr)"#));
         assert!(html.contains(r#"<div class="slide-column"><p>R</p>"#));
-        assert!(!html.contains(" / 4</span>"), "フロントマターの paginate: false でページ番号を隠す");
+        assert!(
+            !html.contains(" / 4</span>"),
+            "フロントマターの paginate: false でページ番号を隠す"
+        );
 
         // ドキュメント形式ではレイアウト指定を無視し、bg 画像は通常の画像として出す
         let doc = compile_lecture_markdown(md, "document").html;

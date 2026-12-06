@@ -184,7 +184,12 @@ fn apply_directive(
     }
 }
 
-fn apply_local(local: &mut LocalOverrides, slide: &mut SlideDirectives, key: DirectiveKey, value: &str) {
+fn apply_local(
+    local: &mut LocalOverrides,
+    slide: &mut SlideDirectives,
+    key: DirectiveKey,
+    value: &str,
+) {
     let value = unquote(value);
     match key {
         DirectiveKey::Layout | DirectiveKey::Columns => {
@@ -216,7 +221,10 @@ fn parse_directive_comment(body: &str) -> Option<Vec<(DirectiveKey, bool, String
 
 /// スライドの Markdown からディレクティブのコメント（コードフェンス外・行全体がコメントのもの）を取り除き、
 /// そのスライドに適用するディレクティブを返す。引き継ぐ指定は `state` に反映する。
-pub(crate) fn extract_directives(slide_md: &str, state: &mut DirectiveState) -> (String, SlideDirectives) {
+pub(crate) fn extract_directives(
+    slide_md: &str,
+    state: &mut DirectiveState,
+) -> (String, SlideDirectives) {
     let mut slide = SlideDirectives::default();
     let mut local = LocalOverrides::default();
     let mut kept: Vec<&str> = Vec::new();
@@ -355,7 +363,10 @@ impl ImageKeywords {
 /// `300` → `300px`、`50%` / `12em` などはそのまま（安全な文字だけ）
 fn css_length(value: &str) -> Option<String> {
     let v = value.trim();
-    let digits = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').count();
+    let digits = v
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .count();
     if digits == 0 {
         return None;
     }
@@ -412,13 +423,21 @@ fn parse_image_keywords(alt: &str) -> ImageKeywords {
             continue;
         }
         if kw.bg {
-            if lower == "left" || lower == "right" || lower.starts_with("left:") || lower.starts_with("right:") {
+            if lower == "left"
+                || lower == "right"
+                || lower.starts_with("left:")
+                || lower.starts_with("right:")
+            {
                 let (side, size) = match lower.split_once(':') {
                     Some((s, size)) => (s.to_string(), size.to_string()),
                     None => (lower.clone(), "50%".to_string()),
                 };
                 if let Some(size) = css_length(&size).filter(|s| s.ends_with('%')) {
-                    let side = if side == "left" { SplitSide::Left } else { SplitSide::Right };
+                    let side = if side == "left" {
+                        SplitSide::Left
+                    } else {
+                        SplitSide::Right
+                    };
                     kw.split = Some((side, size));
                     continue;
                 }
@@ -579,9 +598,9 @@ pub(crate) fn render_background(bg: &Background) -> String {
             BgFit::Cover => style.push_str("object-fit:cover;"),
             BgFit::Contain => style.push_str("object-fit:contain;"),
             BgFit::Auto => style.push_str("object-fit:none;"),
-            BgFit::Percent(p) => {
-                style.push_str(&format!("object-fit:contain;width:{p} !important;height:{p} !important;"))
-            }
+            BgFit::Percent(p) => style.push_str(&format!(
+                "object-fit:contain;width:{p} !important;height:{p} !important;"
+            )),
         }
         if !img.filter.is_empty() {
             style.push_str(&format!("filter:{};", img.filter));
@@ -597,7 +616,9 @@ pub(crate) fn render_background(bg: &Background) -> String {
         ));
     }
     if let Some(alpha) = bg.overlay {
-        html.push_str(&format!(r#"<div class="cover-overlay" style="opacity:{alpha:.2}"></div>"#));
+        html.push_str(&format!(
+            r#"<div class="cover-overlay" style="opacity:{alpha:.2}"></div>"#
+        ));
     }
     html.push_str("</div>");
     html
@@ -769,7 +790,12 @@ fn parse_cover_layout(opts: &CoverOptions) -> CoverLayout {
     if opts.image.as_deref().is_none_or(|s| s.trim().is_empty()) {
         return CoverLayout::Plain;
     }
-    let raw = opts.layout.as_deref().unwrap_or("full").trim().to_ascii_lowercase();
+    let raw = opts
+        .layout
+        .as_deref()
+        .unwrap_or("full")
+        .trim()
+        .to_ascii_lowercase();
     let (side, size) = match raw.split_once(':') {
         Some((side, size)) => (side.trim(), Some(size.trim())),
         None => (raw.as_str(), None),
@@ -791,14 +817,20 @@ fn sanitize_position(value: &str) -> Option<String> {
     let v = value.trim();
     (!v.is_empty()
         && v.len() <= 32
-        && v.chars().all(|c| c.is_ascii_alphanumeric() || " %.-".contains(c)))
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " %.-".contains(c)))
     .then(|| v.to_string())
 }
 
 /// 表紙の背景（画像が無ければ空）
 pub(crate) fn cover_background(opts: &CoverOptions) -> Background {
     let layout = parse_cover_layout(opts);
-    let Some(src) = opts.image.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(src) = opts
+        .image
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return Background::default();
     };
     let overlay = match layout {
@@ -842,21 +874,36 @@ pub(crate) fn cover_variant(opts: &CoverOptions) -> &'static str {
 pub(crate) fn render_cover_body(t: &CoverText) -> String {
     let mut html = String::from(r#"<div class="cover-body">"#);
     if !t.course.is_empty() {
-        html.push_str(&format!(r#"<p class="cover-course">{}</p>"#, escape_html(t.course)));
+        html.push_str(&format!(
+            r#"<p class="cover-course">{}</p>"#,
+            escape_html(t.course)
+        ));
     }
     if !t.title.is_empty() {
-        html.push_str(&format!(r#"<h1 class="cover-title">{}</h1>"#, escape_html(t.title)));
+        html.push_str(&format!(
+            r#"<h1 class="cover-title">{}</h1>"#,
+            escape_html(t.title)
+        ));
     }
     if !t.subtitle.is_empty() {
-        html.push_str(&format!(r#"<p class="cover-subtitle">{}</p>"#, escape_html(t.subtitle)));
+        html.push_str(&format!(
+            r#"<p class="cover-subtitle">{}</p>"#,
+            escape_html(t.subtitle)
+        ));
     }
     if !t.author.is_empty() || !t.date.is_empty() {
         html.push_str(r#"<div class="cover-rule" aria-hidden="true"></div><p class="cover-meta">"#);
         if !t.author.is_empty() {
-            html.push_str(&format!(r#"<span class="cover-author">{}</span>"#, escape_html(t.author)));
+            html.push_str(&format!(
+                r#"<span class="cover-author">{}</span>"#,
+                escape_html(t.author)
+            ));
         }
         if !t.date.is_empty() {
-            html.push_str(&format!(r#"<span class="cover-date">{}</span>"#, escape_html(t.date)));
+            html.push_str(&format!(
+                r#"<span class="cover-date">{}</span>"#,
+                escape_html(t.date)
+            ));
         }
         html.push_str("</p>");
     }
@@ -932,7 +979,9 @@ mod tests {
 
     #[test]
     fn background_images_are_extracted_with_split() {
-        let (md, bg) = extract_background("# 見出し\n\n![bg right:40% contain](img/a.png)\n\n本文 ![図](b.png)\n");
+        let (md, bg) = extract_background(
+            "# 見出し\n\n![bg right:40% contain](img/a.png)\n\n本文 ![図](b.png)\n",
+        );
         assert_eq!(md, "# 見出し\n\n\n本文 ![図](b.png)\n");
         assert_eq!(bg.images.len(), 1);
         assert_eq!(bg.images[0].src, "img/a.png");
@@ -963,7 +1012,10 @@ mod tests {
         assert!(out.contains("filter:grayscale(1) blur(2px);"));
         assert!(out.contains(r#"alt="写真""#));
         // キーワードの無い画像は Markdown のまま
-        assert_eq!(rewrite_image_keywords("![普通の図](a.png)", true), "![普通の図](a.png)");
+        assert_eq!(
+            rewrite_image_keywords("![普通の図](a.png)", true),
+            "![普通の図](a.png)"
+        );
     }
 
     #[test]
@@ -986,7 +1038,10 @@ mod tests {
         assert_eq!(cols[0].trim(), "## 左\n- A");
         assert!(split_columns("# 単独\n本文\n").is_none());
         assert!(split_columns("```\n<!-- column -->\n```\n").is_none());
-        assert_eq!(column_template(3, &[1, 2]), "minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr)");
+        assert_eq!(
+            column_template(3, &[1, 2]),
+            "minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr)"
+        );
     }
 
     #[test]
@@ -1047,7 +1102,10 @@ mod tests {
             layout: Some("left".into()),
             ..Default::default()
         };
-        assert_eq!(cover_background(&left_default).split, Some((SplitSide::Left, "45%".into())));
+        assert_eq!(
+            cover_background(&left_default).split,
+            Some((SplitSide::Left, "45%".into()))
+        );
     }
 
     #[test]
