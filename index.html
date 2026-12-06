@@ -393,6 +393,21 @@ $$</code></pre>
       </form>
     </dialog>
 
+    <!-- Recovery Dialog: unsaved edits left over from a crash / force quit -->
+    <dialog id="modal-recover" class="modal-dialog">
+      <form method="dialog" class="dialog-form">
+        <h2 class="dialog-title">前回の未保存の変更があります</h2>
+        <p class="dialog-desc">
+          前回、次のファイルの変更が保存されないままアプリが終了しました。復元すると編集中（未保存）の状態で開きます。
+        </p>
+        <ul id="modal-recover-list" class="recover-list"></ul>
+        <div class="dialog-actions">
+          <button type="submit" value="discard" class="btn btn-danger">破棄</button>
+          <button type="submit" value="restore" class="btn btn-primary" autofocus>復元</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- Save Conflict Dialog (file changed on disk by another application) -->
     <dialog id="modal-external-change" class="modal-dialog">
       <form method="dialog" class="dialog-form">

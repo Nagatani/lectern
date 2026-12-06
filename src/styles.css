@@ -2129,3 +2129,12 @@ dialog::backdrop {
   margin: 4px 6px;
   background-color: var(--border-color);
 }
+
+.recover-list {
+  margin: 0 0 12px;
+  padding-left: 1.4em;
+  max-height: 160px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.7;
+}

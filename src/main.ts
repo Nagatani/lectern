@@ -45,6 +45,7 @@ import { FileMtimeTracker, isSaveConflictError } from "./file-sync";
 import { renderMathAndDiagrams } from "./preview-render";
 import { sanitizePreviewHtml } from "./sanitize";
 import { extractUpdaterNotes } from "./updater-notes";
+import { SessionStore, type SessionState } from "./session-store";
 import {
   ExportHistory,
   exportKindLabel,
@@ -169,6 +170,8 @@ const checkboxSyncFrontmatter = document.getElementById("theme-sync-frontmatter"
 const textareaThemeCss = document.getElementById("theme-css-textarea") as HTMLTextAreaElement;
 
 const elToastRegion = document.getElementById("toast-region") as HTMLDivElement;
+const modalRecover = document.getElementById("modal-recover") as HTMLDialogElement;
+const elRecoverList = document.getElementById("modal-recover-list") as HTMLUListElement;
 const elToastLiveRegion = document.getElementById("toast-live-region") as HTMLDivElement;
 
 const modalHelp = document.getElementById("modal-help") as HTMLDialogElement;
@@ -708,7 +711,11 @@ function markDirty(dirty: boolean): void {
       elSaveStatusBadge.title = "未保存の変更があります（クリックで保存 Cmd+S / Ctrl+S）";
     }
     scheduleAutoSave();
+    scheduleBackupAndSession();
   } else {
+    if (!restoringSession && state.currentFilePath) {
+      sessionStore.clearBackup(state.currentFilePath);
+    }
     if (elSaveStatusBadge) {
       elSaveStatusBadge.textContent = "Saved";
       elSaveStatusBadge.className = "status-badge saved";
@@ -979,6 +986,7 @@ interface FileWithMeta {
 
 const fileMtimes = new FileMtimeTracker();
 const exportHistory = new ExportHistory(typeof localStorage === "undefined" ? null : localStorage);
+const sessionStore = new SessionStore(typeof localStorage === "undefined" ? null : localStorage);
 
 async function readFileTracked(filePath: string): Promise<string> {
   const res = await invoke<FileWithMeta>("read_markdown_file_with_meta", { filePath });
@@ -1050,6 +1058,7 @@ async function saveTabToDisk(tab: EditorTabDocument): Promise<boolean> {
     if (!(await writeFileTracked(tab.filePath, content, tab.fileName))) return false;
     tab.content = content;
     editorTabBar?.setTabDirty(false, tab.id);
+    sessionStore.clearBackup(tab.filePath);
     if (activeTab && activeTab.id === tab.id) {
       markDirty(false);
     }
@@ -1138,10 +1147,12 @@ function setupEditorTabBar(): EditorTabBarController {
       await applyActiveTab(tab);
     },
     onConfirmCloseDirty: async (tab) => {
-      return await confirmUnsavedBeforeClose({
+      const choice = await confirmUnsavedBeforeClose({
         fileName: tab.fileName,
         actionLabel: "タブを閉じる",
       });
+      if (choice === "discard") sessionStore.clearBackup(tab.filePath);
+      return choice;
     },
     onSaveTab: async (tab) => {
       return await saveTabToDisk(tab);
@@ -1149,6 +1160,7 @@ function setupEditorTabBar(): EditorTabBarController {
     onNewFile: () => {
       void createNewFileFlow();
     },
+    onChange: () => scheduleBackupAndSession(),
   });
 }
 
@@ -1210,6 +1222,7 @@ function setupFileExplorer(): FileExplorerController {
     onEntryRenamed: (oldPath, newPath, isDir) => {
       fileMtimes.rename(oldPath, newPath, isDir);
       exportHistory.rename(oldPath, newPath, isDir);
+      sessionStore.renameBackup(oldPath, newPath, isDir);
       if (editorTabBar) {
         const active = editorTabBar.handleEntryRenamed(oldPath, newPath, isDir);
         if (active) {
@@ -1235,6 +1248,7 @@ function setupFileExplorer(): FileExplorerController {
     },
     onEntryDeleted: (deletedPath, isDir) => {
       fileMtimes.forget(deletedPath, isDir);
+      sessionStore.clearBackup(deletedPath, isDir);
       if (editorTabBar) {
         editorTabBar.handleEntryDeleted(deletedPath, isDir);
         return;
@@ -1249,9 +1263,176 @@ function setupFileExplorer(): FileExplorerController {
   });
 }
 
+// ============================================================================
+// Session restore & unsaved-change backups
+// ============================================================================
+
+/** セッション復元中は、タブを開く処理で未保存バックアップを消さない */
+let restoringSession = false;
+let sessionSaveTimer: number | null = null;
+const SESSION_SAVE_DELAY_MS = 1000;
+
+function persistSession(): void {
+  if (!editorTabBar || !state.workspacePath || restoringSession) return;
+  editorTabBar.updateActiveSnapshot(captureEditorSnapshot());
+  const tabs = editorTabBar.getTabs().filter((t) => t.filePath);
+  for (const tab of tabs) {
+    if (tab.isDirty) sessionStore.setBackup(tab.filePath, tab.content);
+  }
+  const session: SessionState = {
+    workspacePath: state.workspacePath,
+    tabs: tabs.map((t) => ({
+      filePath: t.filePath,
+      selectionStart: t.selectionStart,
+      selectionEnd: t.selectionEnd,
+      scrollTop: t.scrollTop,
+      slideIndex: t.slideIndex,
+    })),
+    activePath: editorTabBar.getActiveTab()?.filePath ?? null,
+  };
+  sessionStore.saveSession(session);
+}
+
+/** 編集が落ち着いたら、未保存内容のバックアップと開いているタブの一覧を保存する */
+function scheduleBackupAndSession(): void {
+  if (restoringSession) return;
+  if (sessionSaveTimer !== null) window.clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = window.setTimeout(() => {
+    sessionSaveTimer = null;
+    persistSession();
+  }, SESSION_SAVE_DELAY_MS);
+}
+
+function samePath(a: string, b: string): boolean {
+  return normalizeTabPath(a) === normalizeTabPath(b);
+}
+
+/** 前回開いていたタブ（カーソル・スクロール位置を含む）を開き直し、未保存の変更があれば復旧を提案する */
+async function restoreSession(session: SessionState | null): Promise<void> {
+  if (!editorTabBar) return;
+  const backups = sessionStore.listBackups();
+  restoringSession = true;
+  try {
+    if (session && samePath(session.workspacePath, state.workspacePath)) {
+      for (const saved of session.tabs) {
+        await openFile(saved.filePath, basenameFromPath(saved.filePath));
+        const tab = editorTabBar.findTabByPath(saved.filePath);
+        if (!tab) continue;
+        tab.selectionStart = saved.selectionStart;
+        tab.selectionEnd = saved.selectionEnd;
+        tab.scrollTop = saved.scrollTop;
+        tab.slideIndex = saved.slideIndex;
+      }
+      const target =
+        (session.activePath && editorTabBar.findTabByPath(session.activePath)) ||
+        editorTabBar.getActiveTab();
+      if (target) {
+        const current = editorTabBar.getActiveTab();
+        if (current && current.id !== target.id) {
+          // 現在のタブの位置は復元した値のまま残す（ライブのエディタ状態で上書きしない）
+          editorTabBar.activateTab(target.id, { ...current });
+        } else {
+          await applyActiveTab(target);
+        }
+      }
+    }
+    if (!state.currentFilePath) {
+      await openFirstMarkdownInWorkspace();
+    }
+  } finally {
+    restoringSession = false;
+  }
+  await offerUnsavedRecovery(backups);
+  persistSession();
+}
+
+async function openFirstMarkdownInWorkspace(): Promise<void> {
+  if (!state.workspacePath) return;
+  try {
+    const entries = await invoke<ExplorerFileEntry[]>("list_workspace_files", {
+      workspacePath: state.workspacePath,
+    });
+    const firstMd = entries.find((e) => !e.is_dir && e.can_open);
+    if (firstMd) await openFile(firstMd.path, firstMd.name);
+  } catch {
+    // ignore
+  }
+}
+
+/** 前回、保存されないまま終了した変更があれば、復元するかどうかを確認する */
+async function offerUnsavedRecovery(backups: ReturnType<SessionStore["listBackups"]>): Promise<void> {
+  const candidates: Array<{ path: string; content: string }> = [];
+  for (const [path, entry] of backups) {
+    let disk: string | null = null;
+    try {
+      disk = await invoke<string>("read_markdown_file", { filePath: path });
+    } catch {
+      disk = null;
+    }
+    if (disk === null || disk === entry.content) {
+      // 元のファイルが無くなった / ディスクと同じ内容なら復元するものはない
+      sessionStore.clearBackup(path);
+      continue;
+    }
+    candidates.push({ path, content: entry.content });
+  }
+  if (candidates.length === 0) return;
+
+  const names = candidates.map((c) => basenameFromPath(c.path));
+  elRecoverList.replaceChildren(
+    ...names.map((name) => {
+      const li = document.createElement("li");
+      li.textContent = name;
+      return li;
+    })
+  );
+  const choice = await new Promise<string>((resolve) => {
+    modalRecover.addEventListener("close", () => resolve(modalRecover.returnValue), { once: true });
+    modalRecover.returnValue = "";
+    modalRecover.showModal();
+  });
+
+  // Esc で閉じた場合も内容を失わないよう「復元」として扱う
+  if (choice === "discard") {
+    for (const c of candidates) sessionStore.clearBackup(c.path);
+    setStatus("前回の未保存の変更を破棄しました");
+    return;
+  }
+
+  const previousActive = editorTabBar?.getActiveTab()?.filePath ?? null;
+  restoringSession = true;
+  try {
+    await restoreBackupsIntoTabs(candidates, previousActive);
+  } finally {
+    restoringSession = false;
+  }
+  persistSession();
+  setStatus(`前回の未保存の変更を ${candidates.length} 件復元しました（保存するまでファイルには反映されません）`);
+}
+
+async function restoreBackupsIntoTabs(
+  candidates: Array<{ path: string; content: string }>,
+  previousActive: string | null
+): Promise<void> {
+  for (const c of candidates) {
+    await openFile(c.path, basenameFromPath(c.path));
+    const tab = editorTabBar?.findTabByPath(c.path);
+    if (!tab) continue;
+    tab.content = c.content;
+    editorTabBar?.setTabDirty(true, tab.id);
+    if (editorTabBar?.getActiveTab()?.id === tab.id) {
+      await applyActiveTab(tab);
+    }
+  }
+  if (previousActive && !candidates.some((c) => samePath(c.path, previousActive))) {
+    const back = editorTabBar?.findTabByPath(previousActive);
+    if (back) editorTabBar?.activateTab(back.id, captureEditorSnapshot());
+  }
+}
+
 async function loadWorkspace(
   workspacePath: string,
-  options?: { silentError?: boolean }
+  options?: { silentError?: boolean; autoOpen?: boolean }
 ): Promise<boolean> {
   try {
     const isSameWorkspace = state.workspacePath === workspacePath;
@@ -1278,7 +1459,7 @@ async function loadWorkspace(
 
     // Auto-open the first openable markdown file if none is open
     const firstMd = entries.find((e) => !e.is_dir && e.can_open);
-    if (firstMd && !state.currentFilePath) {
+    if (firstMd && !state.currentFilePath && options?.autoOpen !== false) {
       await openFile(firstMd.path, firstMd.name);
     } else if (state.currentFilePath) {
       await fileExplorer.setActiveFile(state.currentFilePath, { reveal: false });
@@ -2682,6 +2863,7 @@ async function setupUnsavedCloseGuard(): Promise<void> {
     const appWindow = getCurrentWindow();
     let handlingClose = false;
     await appWindow.onCloseRequested(async (event) => {
+      persistSession();
       if (!hasAnyUnsaved()) {
         return;
       }
@@ -2704,6 +2886,7 @@ async function setupUnsavedCloseGuard(): Promise<void> {
             await appWindow.destroy();
           }
         } else if (choice === "discard") {
+          sessionStore.clearAllBackups();
           state.isDirty = false;
           editorTabBar?.clearAllTabs();
           await appWindow.destroy();
@@ -2906,8 +3089,10 @@ async function initApp(): Promise<void> {
     // 前回最後に開いていたディレクトリがあれば優先して開く
     const lastDir = recentWorkspaces[0];
     if (lastDir) {
-      const restored = await loadWorkspace(lastDir, { silentError: true });
+      const session = sessionStore.loadSession();
+      const restored = await loadWorkspace(lastDir, { silentError: true, autoOpen: false });
       if (restored) {
+        await restoreSession(session);
         return;
       }
       // 見つからない場合は履歴から取り除き、サンプルディレクトリへフォールバック
@@ -2922,6 +3107,7 @@ async function initApp(): Promise<void> {
 
     const defaultWs = await invoke<string>("get_default_workspace");
     await loadWorkspace(defaultWs);
+    await offerUnsavedRecovery(sessionStore.listBackups());
   } catch (err) {
     console.warn("Running outside Tauri or init error:", err);
     setStatus("Tauriバックエンドに接続待機中...");
