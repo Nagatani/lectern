@@ -113,6 +113,21 @@ interface ExportResult {
   output_path: string;
   bytes_written: number;
   message: string;
+  /** Web 上の画像・フォントの埋め込みで取得できなかった URL */
+  remote_failed?: string[];
+}
+
+/** 環境設定「Web 上の画像を HTML に埋め込む」の現在値 */
+function shouldEmbedRemoteResources(): boolean {
+  return settingsController?.getSettings().embedRemoteResources ?? false;
+}
+
+/** 埋め込めなかった Web 上の画像・フォントの説明（なければ null） */
+function describeRemoteFailures(res: ExportResult): string | null {
+  const failed = res.remote_failed ?? [];
+  if (failed.length === 0) return null;
+  const shown = failed.slice(0, 3).join(", ");
+  return `Web 上の画像 ${failed.length} 件を埋め込めませんでした（URL のまま出力: ${shown}${failed.length > 3 ? " ほか" : ""}）`;
 }
 
 
@@ -1923,6 +1938,7 @@ async function exportFileForBatch(
     themeId: null,
     customCss: null,
     target: { outputPath, suggestedPath: null },
+    embedRemote: shouldEmbedRemoteResources(),
   });
   if (!res) throw new Error("出力されませんでした");
   exportHistory.record(file.path, { kind: opts.kind, outputPath: res.output_path, mode });
@@ -1932,6 +1948,8 @@ async function exportFileForBatch(
   if (missing.length > 0) {
     warnings.push(`見つからない画像 ${missing.length} 件（${missing.slice(0, 3).join(", ")}${missing.length > 3 ? " ほか" : ""}）`);
   }
+  const remoteFailure = describeRemoteFailures(res);
+  if (remoteFailure) warnings.push(remoteFailure);
   return { outputPath: res.output_path, warnings };
 }
 
@@ -2128,6 +2146,7 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
         outputPath: opts.outputPath ?? null,
         suggestedPath: previous?.kind === kind ? previous.outputPath : null,
       },
+      embedRemote: shouldEmbedRemoteResources(),
     });
     if (!res) {
       setStatus(`${label}出力をキャンセルしました`);
@@ -2140,6 +2159,10 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
     setStatus(res.message);
     showExportToast(`${label}出力完了`, res.message, res.output_path);
     showMissingImagesToast(`見つからない画像が ${currentMissingImages.length} 件あります（出力には含まれていません）`);
+    const remoteFailure = describeRemoteFailures(res);
+    if (remoteFailure) {
+      showActionToast("一部の Web 画像を埋め込めませんでした", remoteFailure, { variant: "error" });
+    }
   } catch (err) {
     const detail = String(err);
     setStatus(`${label}出力エラー: ${detail}`);

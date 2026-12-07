@@ -996,7 +996,7 @@ fn detect_image_mime(path: &Path) -> Option<&'static str> {
 }
 
 /// URL パーセントエンコード (`%20` 等) をデコードするヘルパー
-fn percent_decode_path(input: &str) -> String {
+pub(crate) fn percent_decode_path(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1907,6 +1907,8 @@ fn build_standalone_html_parts(
 
     // 渡された HTML 内に残っているローカル画像パスもすべて Base64 Data URI に変換
     let body_content = embed_local_images_in_html(raw_body, base_dir);
+    // `style="background-image:url(...)"` のようにインラインスタイルから参照されたローカル画像も埋め込む
+    let body_content = crate::embed::embed_local_style_attr_urls(&body_content, base_dir);
 
     // GUI は KaTeX / Mermaid を描画済みの HTML を渡す。CLI など未描画の場合のみ描画スクリプトを埋め込む
     let is_prerendered = rendered_body_html.is_some_and(|s| !s.trim().is_empty());
@@ -1921,7 +1923,9 @@ fn build_standalone_html_parts(
         .or(compiled.theme.as_deref())
         .unwrap_or("handout");
 
-    let custom_theme_style = theme_css.unwrap_or("");
+    // テーマ・カスタム CSS の `url(...)` が指すローカルの画像・フォントも埋め込む（Markdown ファイルの場所が基準）
+    let custom_theme_style = crate::embed::embed_local_css_urls(theme_css.unwrap_or(""), base_dir);
+    let custom_theme_style = custom_theme_style.as_str();
 
     let title = if compiled.title.is_empty() {
         "Lectern 講義資料"

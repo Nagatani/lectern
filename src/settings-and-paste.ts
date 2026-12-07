@@ -23,6 +23,8 @@ export interface EditorSettings {
   syncScroll: boolean;
   /** Editor font preset (default "mono") */
   fontFamily: EditorFontPreset;
+  /** HTML / スライドショー HTML 出力時に Web 上の画像・フォントを取得して埋め込む (default false) */
+  embedRemoteResources: boolean;
 }
 
 /** Editor font presets. The same stack is applied to the textarea, its highlight layer and the gutter. */
@@ -75,6 +77,7 @@ export const DEFAULT_EDITOR_SETTINGS: Readonly<EditorSettings> = Object.freeze({
   autoSaveDelayMs: 1500,
   syncScroll: true,
   fontFamily: "mono",
+  embedRemoteResources: false,
 });
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number, step?: number): number {
@@ -107,6 +110,10 @@ export function sanitizeEditorSettings(raw: unknown): EditorSettings {
     syncScroll:
       typeof obj.syncScroll === "boolean" ? obj.syncScroll : DEFAULT_EDITOR_SETTINGS.syncScroll,
     fontFamily: isFontPreset(obj.fontFamily) ? obj.fontFamily : DEFAULT_EDITOR_SETTINGS.fontFamily,
+    embedRemoteResources:
+      typeof obj.embedRemoteResources === "boolean"
+        ? obj.embedRemoteResources
+        : DEFAULT_EDITOR_SETTINGS.embedRemoteResources,
   };
 }
 
@@ -335,6 +342,20 @@ function buildSettingsDialogElement(): HTMLDialogElement {
             </label>
           </div>
         </section>
+
+        <section class="settings-section" aria-label="出力">
+          <h3 class="settings-section-title">出力</h3>
+
+          <div class="settings-row">
+            <div class="settings-label-group">
+              <label for="setting-embed-remote" class="settings-label">Web 上の画像を HTML に埋め込む</label>
+              <span class="settings-hint">HTML / スライドショー出力時に http(s) の画像・フォントを取得して埋め込み、オフラインでも表示できるようにします（出力時に通信が必要・ファイルサイズが増えます）</span>
+            </div>
+            <label class="settings-switch">
+              <input id="setting-embed-remote" type="checkbox" />
+            </label>
+          </div>
+        </section>
       </div>
 
       <footer class="settings-modal-footer">
@@ -365,6 +386,7 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
   const rowAutoSaveDelay = dialog.querySelector<HTMLDivElement>("#setting-autosave-delay-row")!;
   const selectAutoSaveDelay = dialog.querySelector<HTMLSelectElement>("#setting-autosave-delay")!;
   const inputSyncScroll = dialog.querySelector<HTMLInputElement>("#setting-sync-scroll")!;
+  const inputEmbedRemote = dialog.querySelector<HTMLInputElement>("#setting-embed-remote")!;
   const btnReset = dialog.querySelector<HTMLButtonElement>("#btn-settings-reset")!;
   const selectFontFamily = dialog.querySelector<HTMLSelectElement>("#setting-font-family")!;
   const schemeButtons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("[data-color-scheme]"));
@@ -427,6 +449,7 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
     rowAutoSaveDelay.classList.toggle("is-disabled", !current.autoSave);
 
     inputSyncScroll.checked = current.syncScroll;
+    inputEmbedRemote.checked = current.embedRemoteResources;
     selectFontFamily.value = current.fontFamily;
 
     const scheme = getColorSchemePreference();
@@ -478,6 +501,10 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
 
   inputSyncScroll.addEventListener("change", () => {
     commit({ ...current, syncScroll: inputSyncScroll.checked });
+  });
+
+  inputEmbedRemote.addEventListener("change", () => {
+    commit({ ...current, embedRemoteResources: inputEmbedRemote.checked });
   });
 
   selectFontFamily.addEventListener("change", () => {

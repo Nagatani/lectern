@@ -1,4 +1,5 @@
 pub mod converter;
+pub mod embed;
 pub mod fs_ops;
 pub mod pdf;
 pub mod search;
@@ -61,6 +62,9 @@ pub struct ExportResult {
     pub output_path: String,
     pub bytes_written: u64,
     pub message: String,
+    /// Web 上の画像・フォントの埋め込みで取得できなかった URL（埋め込みがオフ・対象なしなら空）
+    #[serde(default)]
+    pub remote_failed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -644,6 +648,15 @@ fn mode_label(mode: &str) -> &'static str {
     }
 }
 
+/// 設定でオンのとき、出力 HTML 内の Web 上の画像・フォントを取得して Data URI に埋め込む
+async fn maybe_embed_remote(html: String, embed_remote: Option<bool>) -> (String, Vec<String>) {
+    if embed_remote.unwrap_or(false) {
+        embed::embed_remote_resources(html).await
+    } else {
+        (html, Vec::new())
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri コマンドの引数はフロントエンドから個別に渡される
 async fn export_lecture_html(
@@ -655,6 +668,7 @@ async fn export_lecture_html(
     theme_id: Option<String>,
     custom_css: Option<String>,
     target: Option<ExportTarget>,
+    embed_remote: Option<bool>,
 ) -> Result<Option<ExportResult>, String> {
     let Some((out_path, base_dir)) = pick_export_destination(
         source_path.as_deref(),
@@ -685,6 +699,7 @@ async fn export_lecture_html(
         Some(&resolved_css),
         Some(&base_dir),
     );
+    let (full_html, remote_failed) = maybe_embed_remote(full_html, embed_remote).await;
     write_file_utf8(&out_path, &full_html)?;
     let bytes = full_html.len() as u64;
 
@@ -697,10 +712,12 @@ async fn export_lecture_html(
             resolved_id,
             bytes as f64 / 1024.0
         ),
+        remote_failed,
     }))
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri コマンドの引数はフロントエンドから個別に渡される
 async fn export_lecture_slideshow_html(
     source_path: Option<String>,
     workspace_path: String,
@@ -709,6 +726,7 @@ async fn export_lecture_slideshow_html(
     theme_id: Option<String>,
     custom_css: Option<String>,
     target: Option<ExportTarget>,
+    embed_remote: Option<bool>,
 ) -> Result<Option<ExportResult>, String> {
     let Some((out_path, base_dir)) = pick_export_destination(
         source_path.as_deref(),
@@ -738,6 +756,7 @@ async fn export_lecture_slideshow_html(
         Some(&resolved_css),
         Some(&base_dir),
     );
+    let (full_html, remote_failed) = maybe_embed_remote(full_html, embed_remote).await;
     write_file_utf8(&out_path, &full_html)?;
     let bytes = full_html.len() as u64;
 
@@ -750,6 +769,7 @@ async fn export_lecture_slideshow_html(
             resolved_id,
             bytes as f64 / 1024.0
         ),
+        remote_failed,
     }))
 }
 
@@ -1025,6 +1045,7 @@ async fn export_lecture_handout_pdf(
             resolved_id,
             bytes as f64 / 1024.0
         ),
+        remote_failed: Vec::new(),
     }))
 }
 
@@ -1085,6 +1106,7 @@ async fn export_lecture_pdf(
             resolved_id,
             bytes as f64 / 1024.0
         ),
+        remote_failed: Vec::new(),
     }))
 }
 

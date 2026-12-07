@@ -26,3 +26,6 @@ rfd = "0.15"
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+# 出力時に Web 上の画像・フォントを取得して埋め込む（自動更新と同じ rustls + ring 構成）
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }

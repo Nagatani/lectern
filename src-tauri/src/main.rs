@@ -5,6 +5,7 @@ use clap::{Parser, ValueEnum};
 use lectern_lib::converter::{
     build_standalone_html_with_base_dir, compile_lecture_markdown, frontmatter_mode,
 };
+use lectern_lib::embed::embed_remote_resources;
 use lectern_lib::fs_ops::{read_file_utf8, write_file_utf8};
 use lectern_lib::pdf::render_html_to_pdf;
 use lectern_lib::themes::{resolve_theme_css, resolve_theme_css_allowing_path};
@@ -95,6 +96,10 @@ struct CliArgs {
     /// --output を指定しないときの出力形式
     #[arg(short, long, value_enum, default_value_t = Format::Html)]
     format: Format,
+
+    /// HTML 出力で、Web 上（http/https）の画像・フォントを取得して埋め込む（オフライン閲覧用）
+    #[arg(long)]
+    embed_remote: bool,
 }
 
 impl CliArgs {
@@ -207,6 +212,15 @@ fn convert_one(input_path: &Path, out: &Path, args: &CliArgs) -> Result<(), Stri
             resolved_id
         );
     } else {
+        let full_html = if args.embed_remote {
+            let (html, failed) = tauri::async_runtime::block_on(embed_remote_resources(full_html));
+            for url in &failed {
+                eprintln!("⚠️  埋め込めなかった画像・フォント: {}", url);
+            }
+            html
+        } else {
+            full_html
+        };
         write_file_utf8(out, &full_html)?;
         println!(
             "✅ HTML出力完了: {} ({:.1} KB, mode={}, theme={})",
