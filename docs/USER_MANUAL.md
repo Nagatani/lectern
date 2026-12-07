@@ -169,6 +169,9 @@ theme: handout
 | `coverLayout` | `cover_layout` | 表紙での画像の配置：`full`（既定・全面）/ `left` / `right`（`left:40%` のように幅も指定可） |
 | `coverOverlay` | `cover_overlay` | `full` のとき画像に重ねる暗さ（`0`〜`1`、既定：`0.65`） |
 | `coverPosition` | `cover_position` | 画像のどこを見せるか（例：`center top`、`50% 30%`） |
+| `coverOverlayColor` | `cover_overlay_color` | `full` のとき画像と文字の間に重ねるベールの色（例：`#0f172a`、`rgba(255,255,255,0.8)`、`linear-gradient(...)`）。透過の強さは `coverOverlay` で調整 |
+| `coverColor` | `cover_color` | 表紙の文字色（タイトル・副題・著者・日付・概要） |
+| `coverAccent` | `cover_accent` | 表紙の講義名と区切り線の差し色 |
 
 ### 3.2 スライド区切りとスピーカーノート
 
@@ -396,7 +399,20 @@ coverLayout: full
 - 画像は表紙スライドだけに使われ、2 枚目以降には影響しません
 - 写真の主題が切れてしまうときは、`coverPosition: center top` のように見せる位置を指定します
 - 画像のパスは、ほかの画像と同じく Markdown ファイルからの相対パスで書きます（HTML 出力では自動で埋め込まれます）
-- 差し色はテーマごとに決まっています。カスタムテーマでは CSS 変数 `--cover-accent` で変更できます（例：`.lecture-render-root { --cover-accent: #e11d48; }`）
+- 差し色はテーマごとに決まっています。資料ごとに変えるときは `coverAccent`、カスタムテーマでは CSS 変数 `--cover-accent` で変更できます（例：`.lecture-render-root { --cover-accent: #e11d48; }`）
+- ベールの色と文字色は `coverOverlayColor` / `coverColor` で変更できます。テーマの既定（Handout Slide なら白いベールに黒文字）が背景写真と合わないときに使います
+
+```yaml
+---
+title: 第3回 分割統治法とアルゴリズム設計
+theme: handout-slide
+coverImage: images/campus.jpg
+coverOverlayColor: "#0f172a"   # 紺のベール
+coverOverlay: 0.7              # ベールの濃さ（0〜1）
+coverColor: "#ffffff"          # 白文字
+coverAccent: "#fbbf24"         # 講義名・区切り線を黄色に
+---
+```
 
 #### ディレクティブ（スライドごとの指定）
 
