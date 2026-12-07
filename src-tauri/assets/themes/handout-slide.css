@@ -355,18 +355,18 @@ body.mode-slide.theme-handout-slide,
 .lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-description {
   opacity: 1;
 }
-/* 表紙の文字は背景画像の有無にかかわらず黒（講義名だけ紺） */
+/* 表紙の文字は背景画像の有無にかかわらず黒（講義名だけ紺）。coverColor / coverAccent で変更可 */
 .lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover],
 .lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] :is(.cover-title, .cover-subtitle, .cover-meta, .cover-description) {
-  color: #000000 !important;
+  color: var(--cover-color, #000000) !important;
   text-shadow: none !important;
 }
 .lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-course {
   color: var(--cover-accent) !important;
 }
-/* 全面画像の表紙: 暗いグラデーションの代わりに均一な白のベールを重ねて黒文字を読みやすくする（濃さは coverOverlay） */
+/* 全面画像の表紙: 暗いグラデーションの代わりに均一な白のベールを重ねて黒文字を読みやすくする（濃さは coverOverlay、色は coverOverlayColor） */
 .lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-overlay {
-  background: #ffffff !important;
+  background: var(--cover-overlay, #ffffff) !important;
 }
 
 /* Document Auto-ToC palette for Handout Slide */

@@ -144,7 +144,7 @@
   }
 }
 
-/* ---- 表紙（フロントマターから自動生成、coverImage / coverLayout / coverOverlay / coverPosition） ---- */
+/* ---- 表紙（フロントマターから自動生成、coverImage / coverLayout / coverOverlay / coverPosition / coverOverlayColor / coverColor / coverAccent） ---- */
 /* 差し色はテーマごとに決める。カスタムテーマでは --cover-accent を上書きできる */
 .lecture-render-root { --cover-accent: currentColor; }
 .lecture-render-root[data-lecture-theme="default"] { --cover-accent: #2563eb; }
@@ -270,7 +270,7 @@
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide .cover-overlay {
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.78) 42%, rgba(0, 0, 0, 0.2) 100%);
+  background: var(--cover-overlay, linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.78) 42%, rgba(0, 0, 0, 0.2) 100%));
 }
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover="full"] {
   color: #ffffff !important;
@@ -287,4 +287,24 @@
 }
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover="full"] :is(.cover-subtitle, .cover-meta, .cover-description) {
   opacity: 0.95;
+}
+
+/* フロントマターの coverColor / coverAccent（どのレイアウトでも、テーマの表紙の色より優先） */
+.lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover][data-cover-color],
+.lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover][data-cover-color] :is(.cover-title, .cover-subtitle, .cover-meta, .cover-description) {
+  color: var(--cover-color) !important;
+  text-shadow: none !important;
+}
+/* 全面画像では講義名と区切り線も白なので、文字色に合わせる */
+.lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover="full"][data-cover-color] .cover-course {
+  color: var(--cover-color) !important;
+}
+.lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover="full"][data-cover-color] .cover-rule {
+  background: var(--cover-color) !important;
+}
+.lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover][data-cover-accent] .cover-course {
+  color: var(--cover-accent) !important;
+}
+.lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover][data-cover-accent] .cover-rule {
+  background: var(--cover-accent) !important;
 }

@@ -766,13 +766,20 @@ pub(crate) struct CoverText<'a> {
     pub description: &'a str,
 }
 
-/// 表紙のデザイン指定（フロントマターの `coverImage` / `coverLayout` / `coverOverlay` / `coverPosition`）
+/// 表紙のデザイン指定（フロントマターの `coverImage` / `coverLayout` / `coverOverlay` / `coverPosition`
+/// / `coverOverlayColor` / `coverColor` / `coverAccent`）
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CoverOptions {
     pub image: Option<String>,
     pub layout: Option<String>,
     pub overlay: Option<String>,
     pub position: Option<String>,
+    /// 全面画像に重ねるベールの色（CSS の色・グラデーション）
+    pub overlay_color: Option<String>,
+    /// 表紙の文字色
+    pub color: Option<String>,
+    /// 講義名・区切り線の差し色
+    pub accent: Option<String>,
 }
 
 /// 表紙の配置: 全面画像 / 左右分割（画像側と幅）/ 画像なし
@@ -868,6 +875,24 @@ pub(crate) fn cover_variant(opts: &CoverOptions) -> &'static str {
         CoverLayout::Split(SplitSide::Left, _) => "left",
         CoverLayout::Split(SplitSide::Right, _) => "right",
     }
+}
+
+/// 表紙の色指定を `<section>` に付ける属性（`data-cover-*` と CSS 変数の style）にする。
+/// 戻り値は (先頭に空白を付けた属性, style に足す宣言)。不正な値は捨てる
+pub(crate) fn cover_color_attrs(opts: &CoverOptions) -> (String, String) {
+    let mut attrs = String::new();
+    let mut style = String::new();
+    for (value, attr, var) in [
+        (&opts.overlay_color, "", "--cover-overlay"),
+        (&opts.color, " data-cover-color", "--cover-color"),
+        (&opts.accent, " data-cover-accent", "--cover-accent"),
+    ] {
+        if let Some(v) = value.as_deref().and_then(sanitize_css_value) {
+            attrs.push_str(attr);
+            style.push_str(&format!("{var}:{v};"));
+        }
+    }
+    (attrs, style)
 }
 
 /// 表紙の本文（講義名・タイトル・副題・著者・日付・概要）
@@ -1096,6 +1121,20 @@ mod tests {
         let html = render_background(&bg);
         assert!(!html.contains("cover-overlay"), "分割では暗くしない");
         assert!(!html.contains("object-position"), "不正な値は捨てる");
+
+        let colored = CoverOptions {
+            overlay_color: Some("rgba(10, 20, 40, 0.9)".into()),
+            color: Some("#fff".into()),
+            accent: Some("x;color:red".into()),
+            ..Default::default()
+        };
+        let (attrs, style) = cover_color_attrs(&colored);
+        assert_eq!(attrs, " data-cover-color", "不正な差し色は捨てる");
+        assert_eq!(
+            style,
+            "--cover-overlay:rgba(10, 20, 40, 0.9);--cover-color:#fff;"
+        );
+        assert_eq!(cover_color_attrs(&none), (String::new(), String::new()));
 
         let left_default = CoverOptions {
             image: Some("a.png".into()),

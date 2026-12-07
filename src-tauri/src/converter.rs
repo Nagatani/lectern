@@ -10,9 +10,10 @@ use syntect::html::highlighted_html_for_string;
 use syntect::parsing::SyntaxSet;
 
 use crate::slide_layout::{
-    background_section_attrs, column_template, cover_background, cover_variant, extract_background,
-    extract_directives, render_background, render_cover_body, rewrite_image_keywords,
-    split_columns, CoverOptions, CoverText, DirectiveState, SlideDirectives,
+    background_section_attrs, column_template, cover_background, cover_color_attrs, cover_variant,
+    extract_background, extract_directives, render_background, render_cover_body,
+    rewrite_image_keywords, split_columns, CoverOptions, CoverText, DirectiveState,
+    SlideDirectives,
 };
 use crate::themes::{code_theme_for_theme, code_theme_from_css, CodeTheme};
 
@@ -331,6 +332,8 @@ pub fn compile_lecture_markdown_with_image_mode(
         if has_title_slide {
             let cover_bg = cover_background(&meta.cover);
             let (bg_classes, bg_style) = background_section_attrs(&cover_bg);
+            let (color_attrs, color_style) = cover_color_attrs(&meta.cover);
+            let cover_style = format!("{}{color_style}", bg_style.unwrap_or_default());
             let mut classes = vec!["lecture-title-slide".to_string()];
             classes.extend(bg_classes);
             let background_html = if cover_bg.is_empty() {
@@ -350,9 +353,12 @@ pub fn compile_lecture_markdown_with_image_mode(
                 idx: 0,
                 total: slide_count,
                 extra_classes: &classes,
-                extra_attrs: &format!(r#" data-cover="{}""#, cover_variant(&meta.cover)),
+                extra_attrs: &format!(
+                    r#" data-cover="{}"{color_attrs}"#,
+                    cover_variant(&meta.cover)
+                ),
                 directives: &directive_state.current(),
-                bg_style: bg_style.as_deref(),
+                bg_style: (!cover_style.is_empty()).then_some(cover_style.as_str()),
                 speaker_note: "",
                 inner: &cover_body,
                 background_html: &background_html,
@@ -570,6 +576,17 @@ fn parse_frontmatter(input: &str) -> (FrontMatter, String) {
             }
             "coverposition" | "cover_position" | "cover-position" if !val.is_empty() => {
                 meta.cover.position = Some(val);
+            }
+            "coveroverlaycolor" | "cover_overlay_color" | "cover-overlay-color"
+                if !val.is_empty() =>
+            {
+                meta.cover.overlay_color = Some(val);
+            }
+            "covercolor" | "cover_color" | "cover-color" if !val.is_empty() => {
+                meta.cover.color = Some(val);
+            }
+            "coveraccent" | "cover_accent" | "cover-accent" if !val.is_empty() => {
+                meta.cover.accent = Some(val);
             }
             _ => {}
         }
@@ -2793,5 +2810,15 @@ title: 発表者ビューテスト
         let doc = compile_lecture_markdown(md, "document").html;
         assert!(doc.contains(r#"<header class="lecture-doc-header">"#));
         assert!(!doc.contains("slide-bg"));
+    }
+
+    #[test]
+    fn title_slide_carries_cover_colors() {
+        let md = "---\ntitle: 講義\ncoverImage: c.jpg\ncoverOverlayColor: #102040\ncover_color: #ffffff\ncoverAccent: \"#fbbf24\"\n---\n# 本文\n";
+        let html = compile_lecture_markdown(md, "slide").html;
+        assert!(html.contains(r#"data-cover="full" data-cover-color data-cover-accent"#));
+        assert!(
+            html.contains("--cover-overlay:#102040;--cover-color:#ffffff;--cover-accent:#fbbf24;")
+        );
     }
 }
