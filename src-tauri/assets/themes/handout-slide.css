@@ -321,50 +321,51 @@ body.mode-slide.theme-handout-slide,
 }
 
 /* ---- 表紙: 装飾を抑えたシンプルな構成（slide-layouts.css の表紙を上書き） ---- */
+/* アプリのプレビューでは slide-layouts.css がテーマより後に読み込まれるため、[data-cover] で詳細度を上げて確実に上書きする */
 .lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover="plain"] {
   background-image: none !important;
 }
 .lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover="plain"]::before {
   display: none;
 }
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-title {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-title {
   font-size: 2.4rem !important;
   font-weight: 700 !important;
   letter-spacing: 0.03em;
 }
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-subtitle {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-subtitle {
   font-size: 1.3rem !important;
   font-weight: 400;
   opacity: 1;
 }
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-course {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-course {
   font-size: 0.95rem !important;
 }
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-course::before {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-course::before {
   display: none;
 }
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-rule {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-rule {
   height: 3px;
   background: var(--cover-accent) !important;
 }
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-meta {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-meta {
   font-size: 1.05rem !important;
   opacity: 1;
 }
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-description {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-description {
   opacity: 1;
 }
 /* 表紙の文字は背景画像の有無にかかわらず黒（講義名だけ紺） */
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide,
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide :is(.cover-title, .cover-subtitle, .cover-meta, .cover-description) {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover],
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] :is(.cover-title, .cover-subtitle, .cover-meta, .cover-description) {
   color: #000000 !important;
   text-shadow: none !important;
 }
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-course {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-course {
   color: var(--cover-accent) !important;
 }
 /* 全面画像の表紙: 暗いグラデーションの代わりに均一な白のベールを重ねて黒文字を読みやすくする（濃さは coverOverlay） */
-.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide .cover-overlay {
+.lecture-render-root[data-lecture-theme="handout-slide"] .lecture-slide.lecture-slide.lecture-title-slide[data-cover] .cover-overlay {
   background: #ffffff !important;
 }
 
