@@ -19,7 +19,7 @@ lang: ja
 
 - **独立した `---` 行** がスライドの区切りになります
 - **`<!-- note: ... -->`** に書いたメモは投影画面には出ず、発表者ビュー（`P` キー）に表示されます
-- テーマは `midnight` / `chalkboard` / `default` / `handout` / `academic` を自由に切り替えられます
+- テーマは `midnight` / `chalkboard` / `default` / `handout` / `handout-slide` / `academic` を自由に切り替えられます
 - **`<!-- layout: section -->`** や **`![bg left:40%](画像)`** でレイアウトを調整できます（Marp 準拠）
 
 <!-- note: 導入スライドです。約1分で本日の流れを説明します。スライドショー出力後は P キーで発表者ビューを開けます。 -->

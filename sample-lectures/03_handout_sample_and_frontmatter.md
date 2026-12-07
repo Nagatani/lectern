@@ -40,7 +40,7 @@ lang: ja
 | `description` | 任意 | なし | 講義の概要・アブストラクト枠としてヘッダー下部に表示されます（別名：`summary`, `abstract`） |
 | `author` | 任意 | なし | 担当教員名・著者名 |
 | `date` | 任意 | なし | 講義日・作成日（例：`2026-11-27`） |
-| `theme` | 任意 | `handout` | 適用テーマ ID（`handout` / `default` / `academic` / `chalkboard` / `midnight` または `themes/*.css` のファイル名） |
+| `theme` | 任意 | `handout` | 適用テーマ ID（`handout` / `handout-slide` / `default` / `academic` / `chalkboard` / `midnight` または `themes/*.css` のファイル名） |
 | `toc` | 任意 | `true` | ドキュメント HTML 出力時に右上の折りたたみ式「目次（`☰ 目次`）」を付けるか（`true` / `false`） |
 | `code_copy` | 任意 | `true` | コードブロックヘッダー右端にコピーボタンを表示するか（`true` / `false`、別名：`code-copy`, `copy_code`） |
 | `lang` | 任意 | `ja` | 出力 HTML の `<html lang="...">` 属性。英語資料では `en` を指定します（別名：`language`） |
