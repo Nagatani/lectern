@@ -77,7 +77,7 @@ export const DEFAULT_EDITOR_SETTINGS: Readonly<EditorSettings> = Object.freeze({
   autoSaveDelayMs: 1500,
   syncScroll: true,
   fontFamily: "mono",
-  embedRemoteResources: false,
+  embedRemoteResources: true,
 });
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number, step?: number): number {

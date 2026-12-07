@@ -119,7 +119,7 @@ interface ExportResult {
 
 /** 環境設定「Web 上の画像を HTML に埋め込む」の現在値 */
 function shouldEmbedRemoteResources(): boolean {
-  return settingsController?.getSettings().embedRemoteResources ?? false;
+  return settingsController?.getSettings().embedRemoteResources ?? true;
 }
 
 /** 埋め込めなかった Web 上の画像・フォントの説明（なければ null） */
