@@ -13,6 +13,8 @@ pub struct ThemeInfo {
 
 pub const THEME_HANDOUT_CSS: &str = include_str!("../assets/themes/handout.css");
 
+pub const THEME_HANDOUT_SLIDE_CSS: &str = include_str!("../assets/themes/handout-slide.css");
+
 pub const THEME_DEFAULT_CSS: &str = include_str!("../assets/themes/default.css");
 
 pub const THEME_ACADEMIC_CSS: &str = include_str!("../assets/themes/academic.css");
@@ -98,6 +100,13 @@ pub fn builtin_themes() -> Vec<ThemeInfo> {
             id: "handout".to_string(),
             name: "Handout (講義レジュメ・明朝)".to_string(),
             css: THEME_HANDOUT_CSS.to_string(),
+            is_builtin: true,
+            file_path: None,
+        },
+        ThemeInfo {
+            id: "handout-slide".to_string(),
+            name: "Handout Slide (講義スライド・ゴシック)".to_string(),
+            css: THEME_HANDOUT_SLIDE_CSS.to_string(),
             is_builtin: true,
             file_path: None,
         },
@@ -335,6 +344,10 @@ mod tests {
         assert_eq!(code_theme_from_css("/* lectern-code-theme: blue */"), None);
 
         assert_eq!(code_theme_for_theme(None, "handout"), CodeTheme::Light);
+        assert_eq!(
+            code_theme_for_theme(None, "handout-slide"),
+            CodeTheme::Light
+        );
         assert_eq!(code_theme_for_theme(None, "academic"), CodeTheme::Light);
         assert_eq!(code_theme_for_theme(None, "midnight"), CodeTheme::Dark);
         assert_eq!(code_theme_for_theme(None, "default"), CodeTheme::Dark);
@@ -409,9 +422,9 @@ mod tests {
     }
 
     #[test]
-    fn all_five_builtin_themes_include_slide_layout_and_print_optimizations() {
+    fn all_builtin_themes_include_slide_layout_and_print_optimizations() {
         let themes = builtin_themes();
-        assert_eq!(themes.len(), 5);
+        assert_eq!(themes.len(), 6);
         for theme in &themes {
             assert!(
                 theme.css.contains(".lecture-slide .code-block-wrapper pre"),
