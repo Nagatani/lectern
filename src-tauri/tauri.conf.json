@@ -63,7 +63,7 @@
     "category": "Education",
     "shortDescription": "Lecture Markdown Editor & HTML/PDF Converter",
     "longDescription": "Lectern is a Rust & Tauri desktop application for authoring lecture materials in Markdown with live preview, custom CSS themes, KaTeX math, Mermaid diagrams, and exporting to standalone HTML and PDF.",
-    "copyright": "Copyright © 2026 Lectern. All rights reserved.",
+    "copyright": "Copyright © 2026 Nagatani. Released under the MIT License.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

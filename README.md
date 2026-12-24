@@ -133,3 +133,9 @@ npm run tauri build
   - ポータブル実行ファイル: `src-tauri\target\release\lectern.exe`
   - NSIS セットアップ `.exe`: `src-tauri\target\release\bundle\nsis\Lectern_0.1.0_x64-setup.exe`
   - MSI インストーラ: `src-tauri\target\release\bundle\msi\Lectern_0.1.0_x64_en-US.msi`
+
+---
+
+## ライセンス
+
+[MIT License](LICENSE) で公開しています。

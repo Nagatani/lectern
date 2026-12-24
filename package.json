@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.6.8",
   "description": "Lectern — Rust & Tauri Lecture Material Editor and HTML/PDF Converter",
+  "license": "MIT",
   "homepage": "https://github.com/Nagatani/lectern#readme",
   "repository": {
     "type": "git",
