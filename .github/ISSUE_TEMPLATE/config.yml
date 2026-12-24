@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 脆弱性の報告（非公開）
+    url: https://github.com/Nagatani/lectern/security/advisories/new
+    about: セキュリティ上の問題は、公開 Issue ではなくこちらからお知らせください。
+  - name: ユーザーマニュアル
+    url: https://github.com/Nagatani/lectern/blob/main/docs/USER_MANUAL.md
+    about: 記法や操作方法はマニュアルをご覧ください。

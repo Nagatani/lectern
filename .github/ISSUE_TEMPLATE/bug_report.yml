@@ -1,0 +1,43 @@
+name: 不具合の報告
+description: 動作がおかしい、表示や出力が崩れるなど
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 何が起きましたか
+      description: 期待した動作と実際の動作を書いてください。スクリーンショットも歓迎です。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      placeholder: |
+        1. … を開く
+        2. … をクリックする
+    validations:
+      required: true
+  - type: textarea
+    id: markdown
+    attributes:
+      label: 再現する Markdown（あれば）
+      description: 公開されるため、非公開の講義資料や個人情報は含めないでください。
+      render: markdown
+  - type: input
+    id: version
+    attributes:
+      label: Lectern のバージョン
+      placeholder: 例 0.6.8
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - macOS
+        - Windows
+        - その他
+    validations:
+      required: true
