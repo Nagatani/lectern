@@ -425,6 +425,9 @@ pub async fn fetch_remote_resources(urls: Vec<String>) -> RemoteFetchOutcome {
 
     // 自動更新と同じく ring を TLS の暗号プロバイダとして使う
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // rustls 0.23.48 以降は耐量子暗号に未対応という理由で非推奨。自動更新も ring を使うため、
+        // 暗号ライブラリを二重に同梱しないよう、自動更新側が移行するまで ring に揃える
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let client = match reqwest::Client::builder()
