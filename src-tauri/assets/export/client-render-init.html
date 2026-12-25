@@ -34,7 +34,7 @@
           startOnLoad: false,
           theme: "base",
           securityLevel: "strict",
-          flowchart: { htmlLabels: true, useMaxWidth: true, padding: 14 },
+          flowchart: { useMaxWidth: true, padding: 14 },
           themeVariables: {
             background: "#ffffff",
             primaryColor: "#eff6ff",
@@ -58,6 +58,10 @@
             fontSize: "14px",
           },
         });
+        // 図のラベル内の数式（$$...$$）。含む文書にだけプラグインが埋め込まれている
+        if (typeof lecternMermaidMath !== "undefined") {
+          await mermaid.registerPlugins([lecternMermaidMath.math]);
+        }
         // テーマ CSS（本文 14pt / 明朝体など）の影響で図形サイズの計測がずれないよう、隔離した領域で描画する
         var sandbox = document.createElement("div");
         sandbox.style.cssText =

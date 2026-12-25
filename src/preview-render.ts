@@ -1,5 +1,6 @@
 import katex from "katex";
 import mermaid from "mermaid";
+import { math } from "@mermaid-js/plugin-math";
 import { resolveMathSource, resolveMermaidSource } from "./sanitize";
 
 /**
@@ -16,7 +17,6 @@ mermaid.initialize({
   theme: "base",
   securityLevel: "strict",
   flowchart: {
-    htmlLabels: true,
     useMaxWidth: true,
     padding: 14,
   },
@@ -43,6 +43,9 @@ mermaid.initialize({
     fontSize: "14px",
   },
 });
+
+// Typesets `$$...$$` in diagram labels. MathJax itself is only loaded once a diagram contains math.
+const mermaidPluginsReady = mermaid.registerPlugins([math]);
 
 let mermaidCounter = 0;
 
@@ -120,6 +123,7 @@ export async function renderMathAndDiagrams(
       try {
         mermaidCounter += 1;
         const id = `mermaid-svg-${Date.now()}-${mermaidCounter}`;
+        await mermaidPluginsReady;
         const { svg } = await mermaid.render(id, code, sandbox);
         rememberMermaidSvg(code, svg);
         if (isStale?.()) return;

@@ -20,18 +20,19 @@
     "test": "tsc -p tsconfig.test.json && node --test tests/*.test.ts"
   },
   "dependencies": {
+    "@mermaid-js/plugin-math": "13.0.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "dompurify": "^3.5.1",
     "katex": "^0.19.1",
-    "mermaid": "^12.3.0"
+    "mermaid": "^13.0.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "@types/katex": "^0.16.7",
     "@types/node": "^22.20.7",
-    "typescript": "^5.6.2",
-    "vite": "^6.0.0"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
   }
 }

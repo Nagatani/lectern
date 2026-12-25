@@ -1821,11 +1821,20 @@ fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
 /// CLI 出力用: KaTeX / Mermaid 本体（`build.rs` が `node_modules` から OUT_DIR に用意。無ければ空文字列）
 const KATEX_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/katex.min.js"));
 const MERMAID_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/mermaid.min.js"));
+const MERMAID_MATH_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/mermaid-math.js"));
 
 /// 未描画の `.math-inline` / `.math-display` / `.mermaid-container` をブラウザ上で描画する初期化スクリプト。
 /// GUI プレビューと同じ設定（KaTeX: throwOnError=false / Mermaid: 同一テーマ変数・strict）で描画し、
 /// 完了時に `<html data-lectern-rendered="true">` を付ける（PDF 化やテストで完了を判定できるようにする）。
 const CLIENT_RENDER_INIT_JS: &str = include_str!("../assets/export/client-render-init.html");
+
+/// Mermaid 図のソースに数式（`$$...$$`）が含まれるか（数式エンジンは約 2 MB あるため必要時だけ埋め込む）
+fn has_math_in_mermaid(body_html: &str) -> bool {
+    body_html
+        .split(r#"class="mermaid-container""#)
+        .skip(1)
+        .any(|rest| rest.split("</figure>").next().unwrap_or("").contains("$$"))
+}
 
 /// 本文に未描画の数式・Mermaid 図が含まれる場合に限り、必要なライブラリと初期化スクリプトを返す
 fn build_client_render_scripts(body_html: &str) -> String {
@@ -1848,6 +1857,11 @@ fn build_client_render_scripts(body_html: &str) -> String {
         out.push_str("\n  <script>");
         out.push_str(MERMAID_JS);
         out.push_str("</script>");
+        if !MERMAID_MATH_JS.is_empty() && has_math_in_mermaid(body_html) {
+            out.push_str("\n  <script>");
+            out.push_str(MERMAID_MATH_JS);
+            out.push_str("</script>");
+        }
     }
     out.push_str(CLIENT_RENDER_INIT_JS);
     out
@@ -2643,6 +2657,23 @@ title: 発表者ビューテスト
             None,
         );
         assert!(!plain.contains("data-lectern-rendered"));
+    }
+
+    #[test]
+    fn test_cli_output_embeds_mermaid_math_only_for_diagrams_with_math() {
+        // node_modules があるのに空なら、build.rs でのまとめ処理が失敗している
+        assert_eq!(MERMAID_MATH_JS.is_empty(), MERMAID_JS.is_empty());
+        if MERMAID_MATH_JS.is_empty() {
+            return;
+        }
+        let build =
+            |md: &str| build_standalone_html_with_base_dir(md, None, "document", None, None, None);
+        let bundle = "var lecternMermaidMath";
+        assert!(MERMAID_MATH_JS.contains(bundle));
+        let with_math = build("```mermaid\nflowchart LR\n  A[\"$$x^2$$\"] --> B\n```\n");
+        assert!(with_math.contains(bundle));
+        let outside = build("```mermaid\nflowchart LR\n  A --> B\n```\n\n$$x^2$$\n");
+        assert!(!outside.contains(bundle));
     }
 
     #[test]

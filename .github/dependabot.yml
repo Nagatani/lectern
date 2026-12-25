@@ -10,6 +10,9 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
+      # 本体とプラグインは同じ版でそろえる必要がある
+      mermaid:
+        patterns: ["mermaid", "@mermaid-js/*"]
       npm-minor-patch:
         update-types: [minor, patch]
 

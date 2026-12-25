@@ -1,7 +1,8 @@
 use base64::Engine;
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn main() {
     generate_inlined_katex_css();
@@ -29,6 +30,36 @@ fn copy_client_render_scripts() {
         // `</script` が含まれていても <script> 要素を途中で閉じないようにする
         let safe = content.replace("</script", "<\\/script");
         let _ = fs::write(out_dir.join(out_name), safe);
+    }
+    bundle_mermaid_math(&node_modules, &out_dir);
+}
+
+/// Mermaid の数式プラグイン（ES モジュールのみ配布）を単体の `<script>` 用にまとめ、OUT_DIR に用意する。
+/// まとめられない場合は空ファイルにする（図の中の数式だけが TeX のまま表示される）。
+fn bundle_mermaid_math(node_modules: &Path, out_dir: &Path) {
+    let package = node_modules.join("@mermaid-js/plugin-math/package.json");
+    let out = out_dir.join("mermaid-math.js");
+    println!("cargo:rerun-if-changed={}", package.display());
+    println!("cargo:rerun-if-changed=../scripts/bundle-mermaid-math.mjs");
+    let _ = fs::write(&out, "");
+    if !package.exists() {
+        return;
+    }
+    let result = Command::new("node")
+        .arg("../scripts/bundle-mermaid-math.mjs")
+        .arg(out_dir)
+        .output();
+    match result {
+        Ok(output) if output.status.success() => {
+            let content = fs::read_to_string(&out).unwrap_or_default();
+            let _ = fs::write(&out, content.replace("</script", "<\\/script"));
+        }
+        Ok(output) => {
+            let _ = fs::write(&out, "");
+            let message = String::from_utf8_lossy(&output.stderr).replace('\n', " ");
+            println!("cargo:warning=Mermaid 数式プラグインをまとめられませんでした: {message}");
+        }
+        Err(e) => println!("cargo:warning=node を実行できませんでした: {e}"),
     }
 }
 
