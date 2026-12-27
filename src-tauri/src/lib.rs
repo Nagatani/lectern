@@ -8,6 +8,7 @@ mod heading_ids;
 mod html_tags;
 mod markdown;
 pub mod pdf;
+pub mod quit;
 mod sanitize;
 pub mod search;
 mod slide_layout;
@@ -484,6 +485,12 @@ fn backup_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map(|d| d.join("unsaved-backups"))
         .map_err(|e| format!("アプリのデータフォルダが見つかりません: {e}"))
+}
+
+/// 未保存の変更があるかを記録する（メニュー以外からの終了で確認するかどうかに使う）
+#[tauri::command]
+fn set_unsaved_state(unsaved: bool) {
+    quit::set_unsaved(unsaved);
 }
 
 #[tauri::command]
@@ -1355,7 +1362,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     {
         file_sub = file_sub
             .separator()
-            .item(&PredefinedMenuItem::quit(app, Some("終了"))?);
+            .item(&MenuItemBuilder::with_id("app:quit", "終了").build(app)?);
     }
     let file_submenu = file_sub.build()?;
 
@@ -1508,6 +1515,10 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         let open_settings_app = MenuItemBuilder::with_id("app:open-settings", "環境設定...")
             .accelerator("CmdOrCtrl+,")
             .build(app)?;
+        // OS 標準の終了項目は、未保存の確認を通らずに終了する
+        let quit_app = MenuItemBuilder::with_id("app:quit", "Lectern を終了")
+            .accelerator("CmdOrCtrl+Q")
+            .build(app)?;
         let app_submenu = SubmenuBuilder::new(app, "Lectern")
             .item(&PredefinedMenuItem::about(
                 app,
@@ -1522,7 +1533,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
             .item(&PredefinedMenuItem::hide_others(app, Some("ほかを隠す"))?)
             .item(&PredefinedMenuItem::show_all(app, Some("すべてを表示"))?)
             .separator()
-            .item(&PredefinedMenuItem::quit(app, Some("Lectern を終了"))?)
+            .item(&quit_app)
             .build()?;
         root = root.item(&app_submenu);
     }
@@ -1561,7 +1572,19 @@ fn update_recent_workspaces_menu(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    #[allow(unused_mut)]
+    let mut builder = tauri::Builder::default();
+    // 2 つ目の起動では、開いているウィンドウを前面に出す（復旧用のバックアップを取り合わないように）
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
         .plugin(navigation_guard())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1570,10 +1593,16 @@ pub fn run() {
         .setup(|app| {
             let menu = build_app_menu(app.handle(), &[])?;
             app.set_menu(menu)?;
+            #[cfg(target_os = "macos")]
+            quit::install_terminate_guard(app.handle());
             Ok(())
         })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref().to_string();
+            if id == "app:quit" {
+                quit::request_quit(app);
+                return;
+            }
             if let Some(idx_str) = id.strip_prefix("recent:") {
                 if let Ok(idx) = idx_str.parse::<usize>() {
                     let target_path = app
@@ -1605,6 +1634,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             updates_supported,
+            set_unsaved_state,
             get_default_workspace,
             get_parent_directory,
             inspect_dropped_path,
