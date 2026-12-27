@@ -140,6 +140,66 @@ fn open_exported_file(path: String) -> Result<(), String> {
     open_with_default_app(target)
 }
 
+/// 既定のアプリで開いてよいリンクか検証し、正規化した URL を返す
+fn parse_external_url(url: &str) -> Result<tauri::Url, String> {
+    let parsed =
+        tauri::Url::parse(url.trim()).map_err(|e| format!("URL の形式が不正です: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https" | "mailto" | "tel") {
+        return Err(format!("対応していないリンクです: {}", url));
+    }
+    Ok(parsed)
+}
+
+/// プレビュー内のリンクを既定のブラウザ・メールアプリで開く
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let url = parse_external_url(&url)?;
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("open");
+    // explorer.exe は URL によってフォルダーを開いてしまうため、URL 専用のハンドラーを使う
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("rundll32.exe");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut cmd = Command::new("xdg-open");
+
+    cmd.arg(url.as_str())
+        .spawn()
+        .map_err(|e| format!("既定のアプリを起動できませんでした: {}", e))?;
+    Ok(())
+}
+
+/// アプリ本体の画面への遷移（起動・再読み込み）か。
+/// 同じオリジンでも、相対リンクによる別ページへの遷移は含めない
+fn is_app_page_url(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+    if !matches!(url.path(), "" | "/" | "/index.html") {
+        return false;
+    }
+    match dev_url {
+        Some(dev) => url.origin() == dev.origin(),
+        // macOS / Linux は tauri://localhost、Windows は http(s)://tauri.localhost
+        None => match url.scheme() {
+            "tauri" => url.host_str() == Some("localhost"),
+            "http" | "https" => url.host_str() == Some("tauri.localhost"),
+            _ => false,
+        },
+    }
+}
+
+/// リンクなどでアプリの画面そのものが別のページに置き換わるのを防ぐ
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|webview, url| {
+            let config = webview.config();
+            let dev_url = config.build.dev_url.as_ref().filter(|_| tauri::is_dev());
+            is_app_page_url(url, dev_url)
+        })
+        .build()
+}
+
 fn open_with_default_app(target: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -1423,6 +1483,7 @@ fn update_recent_workspaces_menu(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(navigation_guard())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(RecentWorkspacesMenuState(Mutex::new(Vec::new())))
@@ -1469,6 +1530,7 @@ pub fn run() {
             inspect_dropped_path,
             reveal_in_file_explorer,
             open_exported_file,
+            open_external_url,
             start_slideshow,
             search_workspace,
             list_markdown_files,
@@ -1505,6 +1567,51 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_links_are_limited_to_web_mail_and_phone() {
+        for ok in [
+            "https://example.com/a?b=1&c=2",
+            "http://example.com",
+            "mailto:teacher@example.com",
+            "tel:0312345678",
+        ] {
+            assert!(parse_external_url(ok).is_ok(), "{ok}");
+        }
+        for ng in [
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "other.md",
+            "-a Terminal",
+            "",
+        ] {
+            assert!(parse_external_url(ng).is_err(), "{ng}");
+        }
+    }
+
+    #[test]
+    fn navigation_is_limited_to_the_app_page() {
+        let url = |s: &str| tauri::Url::parse(s).unwrap();
+        for ok in [
+            "tauri://localhost",
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+        ] {
+            assert!(is_app_page_url(&url(ok), None), "{ok}");
+        }
+        for ng in [
+            "https://example.com/",
+            "tauri://localhost/other.md",
+            "http://localhost:1420/",
+            "file:///",
+        ] {
+            assert!(!is_app_page_url(&url(ng), None), "{ng}");
+        }
+        let dev = url("http://localhost:1420");
+        assert!(is_app_page_url(&url("http://localhost:1420/"), Some(&dev)));
+        assert!(!is_app_page_url(&url("https://example.com/"), Some(&dev)));
+    }
 
     #[test]
     fn handout_html_sets_page_size_and_body_class() {

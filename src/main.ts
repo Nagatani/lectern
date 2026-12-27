@@ -65,6 +65,7 @@ import {
 import { FileMtimeTracker, isSaveConflictError } from "./file-sync";
 import { renderMathAndDiagrams } from "./preview-render";
 import { sanitizePreviewHtml } from "./sanitize";
+import { interceptLinkClicks, type LinkTarget } from "./link-navigation";
 import { extractUpdaterNotes } from "./updater-notes";
 import { SessionStore, type SessionState } from "./session-store";
 import { frontmatterMode, type RenderMode } from "./render-mode";
@@ -2385,8 +2386,44 @@ function insertSnippetAtCursor(snippetKey: string): void {
 // Event Listeners & Initialization
 // ============================================================================
 
+/** プレビュー内のリンク: 外部 URL は既定のブラウザで開き、ページ内リンクはプレビュー内で移動する */
+async function followLink(target: LinkTarget): Promise<void> {
+  if (target.kind === "external") {
+    try {
+      await invoke("open_external_url", { url: target.url });
+      setStatus(`既定のアプリでリンクを開きました: ${target.url}`);
+    } catch (err) {
+      setStatus(`リンクを開けませんでした: ${String(err)}`);
+    }
+    return;
+  }
+  if (target.kind === "unsupported") {
+    setStatus(`プレビューでは開けないリンクです: ${target.href || "（リンク先なし）"}`);
+    return;
+  }
+  if (target.id === "") {
+    elPreviewViewport.scrollTo({ top: 0 });
+    return;
+  }
+  // アプリ本体の UI 要素と id が重なっても誤って移動しないよう、プレビュー内だけを探す
+  const id = CSS.escape(target.id);
+  const dest = elPreviewContent.querySelector<HTMLElement>(`[id="${id}"], a[name="${id}"]`);
+  if (!dest) {
+    setStatus(`リンク先が見つかりません: #${target.id}`);
+    return;
+  }
+  const slide = dest.closest<HTMLElement>(".lecture-slide");
+  if (state.mode === "slide" && slide) {
+    const slides = Array.from(elPreviewContent.querySelectorAll<HTMLElement>(".lecture-slide"));
+    state.currentSlideIndex = Math.max(0, slides.indexOf(slide));
+    updateSlideVisibility();
+  }
+  dest.scrollIntoView({ block: "start" });
+}
+
 function bindEvents(): void {
   setupDialogFallbacks();
+  interceptLinkClicks((target) => void followLink(target));
 
   elPreviewContent.addEventListener("click", (event) => {
     const targetEl = event.target instanceof Element ? event.target : null;
