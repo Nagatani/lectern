@@ -1,3 +1,4 @@
+mod backups;
 pub mod converter;
 pub mod embed;
 pub mod fs_ops;
@@ -459,6 +460,28 @@ async fn pick_markdown_save_path(
         .save_file()
         .await
         .map(|h| h.path().to_string_lossy().to_string()))
+}
+
+fn backup_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|d| d.join("unsaved-backups"))
+        .map_err(|e| format!("アプリのデータフォルダが見つかりません: {e}"))
+}
+
+#[tauri::command]
+fn write_unsaved_backup(app: AppHandle, key: String, json: String) -> Result<(), String> {
+    backups::write_backup(&backup_dir(&app)?, &key, &json)
+}
+
+#[tauri::command]
+fn remove_unsaved_backup(app: AppHandle, key: String) -> Result<(), String> {
+    backups::remove_backup(&backup_dir(&app)?, &key)
+}
+
+#[tauri::command]
+fn list_unsaved_backups(app: AppHandle) -> Result<Vec<String>, String> {
+    Ok(backups::list_backups(&backup_dir(&app)?))
 }
 
 #[tauri::command]
@@ -1539,6 +1562,9 @@ pub fn run() {
             prepare_batch_output,
             export_lecture_handout_pdf,
             pick_markdown_save_path,
+            write_unsaved_backup,
+            remove_unsaved_backup,
+            list_unsaved_backups,
             open_in_terminal,
             pick_workspace_folder,
             pick_image_file,

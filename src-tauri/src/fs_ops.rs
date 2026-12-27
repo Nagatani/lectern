@@ -139,6 +139,9 @@ fn collect_entries(current: &Path, out: &mut Vec<FileEntry>) -> Result<(), Strin
 
 pub fn read_file_utf8(file_path: &Path) -> Result<String, String> {
     fs::read_to_string(file_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::InvalidData {
+            return "文字コードが UTF-8 ではないため開けません（Shift_JIS などの可能性があります）。ほかのエディタで UTF-8 に変換して保存し直してください".to_string();
+        }
         format!(
             "ファイルの読み込みに失敗しました ({}): {}",
             file_path.display(),

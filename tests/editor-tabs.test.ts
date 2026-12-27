@@ -5,6 +5,8 @@ import {
   computeTabDisambiguations,
   deleteEntryInTabState,
   type EditorTabState,
+  isUntitledId,
+  nextUntitled,
   openTabInState,
   renameEntryInTabState,
   reorderTabsInState,
@@ -150,5 +152,19 @@ describe("editor-tabs: renameEntryInTabState & deleteEntryInTabState", () => {
       deleted.nextState.tabs.map((t) => t.fileName),
       ["keep.md"]
     );
+  });
+});
+
+describe("editor-tabs: untitled documents", () => {
+  it("uses the smallest free number and never collides with file paths", () => {
+    const first = nextUntitled([]);
+    assert.equal(first.fileName, "無題");
+    assert.ok(isUntitledId(first.id));
+    assert.ok(!isUntitledId("/ws/untitled.md"));
+
+    const opened = openTabInState({ tabs: [], activeTabId: null }, "/ws/a.md", "a.md", "A").nextState;
+    const tabs = [...opened.tabs, { ...opened.tabs[0], id: first.id }];
+    assert.equal(nextUntitled(tabs).fileName, "無題 2");
+    assert.equal(nextUntitled(tabs.slice(0, 1)).id, first.id);
   });
 });
