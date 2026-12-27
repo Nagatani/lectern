@@ -25,8 +25,8 @@ export function normalizeModeValue(raw: string): RenderMode | null {
   return null;
 }
 
-/** The frontmatter `mode:` of `markdown`, or `null` when there is no (valid) declaration. */
-export function frontmatterMode(markdown: string): RenderMode | null {
+/** The value of a top-level frontmatter key of `markdown`, or `null` when it is absent. */
+function frontmatterValue(markdown: string, key: string): string | null {
   const text = markdown.replace(/\r\n/g, "\n");
   if (!text.startsWith("---\n")) return null;
   const body = text.slice(4);
@@ -34,8 +34,20 @@ export function frontmatterMode(markdown: string): RenderMode | null {
   if (close < 0) return null;
   for (const line of body.slice(0, close).split("\n")) {
     // top-level keys only (indented lines belong to nested values / block scalars)
-    const m = /^mode\s*:(.*)$/i.exec(line);
-    if (m) return normalizeModeValue(m[1]);
+    const m = /^(\w+)\s*:(.*)$/.exec(line);
+    if (m && m[1].toLowerCase() === key) return m[2];
   }
   return null;
+}
+
+/** The frontmatter `theme:` of `markdown` (a theme id), or `null` when there is no declaration. */
+export function frontmatterTheme(markdown: string): string | null {
+  const value = frontmatterValue(markdown, "theme");
+  return (value !== null && yamlScalar(value).replace(/\.css$/i, "").trim()) || null;
+}
+
+/** The frontmatter `mode:` of `markdown`, or `null` when there is no (valid) declaration. */
+export function frontmatterMode(markdown: string): RenderMode | null {
+  const value = frontmatterValue(markdown, "mode");
+  return value === null ? null : normalizeModeValue(value);
 }

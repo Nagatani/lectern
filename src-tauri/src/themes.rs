@@ -1,6 +1,9 @@
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThemeInfo {
@@ -94,6 +97,59 @@ pub fn code_theme_for_theme(workspace_path: Option<&Path>, theme_id: &str) -> Co
     }
 }
 
+static THEME_ID_SELECTOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\[\s*data-lecture-theme\s*=\s*(?:"([^"\]]*)"|'([^'\]]*)'|([^"'\]\s]+))\s*\]"#)
+        .unwrap()
+});
+
+/// CSS の識別子として使えない ASCII 文字をエスケープする
+fn css_ident(id: &str) -> String {
+    id.chars()
+        .flat_map(|c| {
+            let plain = !c.is_ascii() || c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            (!plain).then_some('\\').into_iter().chain([c])
+        })
+        .collect()
+}
+
+/// 内蔵テーマなどを元にしたカスタムテーマのセレクターを、そのテーマ自身の ID に合わせる。
+///
+/// 内蔵の CSS は `[data-lecture-theme="handout"]` のように ID で対象を絞っているため、
+/// 別の ID で保存したままではどこにも一致しない。自分の ID を使っている CSS は変更しない
+pub fn retarget_theme_css(css: &str, theme_id: &str) -> String {
+    let old_ids: BTreeSet<&str> = THEME_ID_SELECTOR
+        .captures_iter(css)
+        .filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3)).map(|m| m.as_str()))
+        .collect();
+    if old_ids.is_empty() || old_ids.contains(theme_id) {
+        return css.to_string();
+    }
+    let mut out = THEME_ID_SELECTOR
+        .replace_all(css, |_: &regex::Captures| {
+            format!("[data-lecture-theme=\"{}\"]", theme_id)
+        })
+        .into_owned();
+    for old in old_ids {
+        let class = Regex::new(&format!(
+            r"\.theme-{}([^\w-]|$)",
+            regex::escape(&css_ident(old))
+        ))
+        .unwrap();
+        out = class
+            .replace_all(&out, |c: &regex::Captures| {
+                format!(".theme-{}{}", css_ident(theme_id), &c[1])
+            })
+            .into_owned();
+    }
+    out
+}
+
+fn is_builtin_id(id: &str) -> bool {
+    builtin_themes()
+        .iter()
+        .any(|t| t.id.eq_ignore_ascii_case(id))
+}
+
 pub fn builtin_themes() -> Vec<ThemeInfo> {
     vec![
         ThemeInfo {
@@ -173,27 +229,7 @@ pub fn list_available_themes(workspace_path: Option<&Path>) -> Vec<ThemeInfo> {
                         .unwrap_or("custom")
                         .to_string();
                     if let Ok(css_content) = fs::read_to_string(&css_path) {
-                        let collides_with_builtin = themes
-                            .iter()
-                            .any(|t| t.is_builtin && t.id.eq_ignore_ascii_case(&stem));
-                        if collides_with_builtin {
-                            // 内蔵テーマを上書きせず、別エントリとして選択可能にする
-                            themes.push(ThemeInfo {
-                                id: format!("local-{}", stem),
-                                name: format!("Local: {}.css", stem),
-                                css: css_content,
-                                is_builtin: false,
-                                file_path: Some(css_path.to_string_lossy().to_string()),
-                            });
-                        } else {
-                            themes.push(ThemeInfo {
-                                id: stem.clone(),
-                                name: format!("Custom: {}.css", stem),
-                                css: css_content,
-                                is_builtin: false,
-                                file_path: Some(css_path.to_string_lossy().to_string()),
-                            });
-                        }
+                        themes.push(custom_theme_info(&stem, &css_content, &css_path));
                     }
                 }
             }
@@ -203,17 +239,52 @@ pub fn list_available_themes(workspace_path: Option<&Path>) -> Vec<ThemeInfo> {
     themes
 }
 
-/// カスタムテーマを `<workspace>/themes/<theme_id>.css` として保存する
+/// `themes/<stem>.css` のテーマ情報。内蔵テーマと同名なら上書きせず `local-<stem>` として扱う
+fn custom_theme_info(stem: &str, css: &str, path: &Path) -> ThemeInfo {
+    let (id, label) = if is_builtin_id(stem) {
+        (format!("local-{}", stem), "Local")
+    } else {
+        (stem.to_string(), "Custom")
+    };
+    ThemeInfo {
+        css: retarget_theme_css(css, &id),
+        id,
+        name: format!("{}: {}.css", label, stem),
+        is_builtin: false,
+        file_path: Some(path.to_string_lossy().to_string()),
+    }
+}
+
+/// 同名のテーマが既にあるときのエラーの先頭（フロントエンドが確認ダイアログを出す目印）
+pub const THEME_EXISTS_PREFIX: &str = "THEME_EXISTS:";
+
+/// カスタムテーマを `<workspace>/themes/<theme_id>.css` として保存する。
+/// `overwrite` が false で同名のファイルがあれば、書き込まずに `THEME_EXISTS:` で始まるエラーを返す
 pub fn save_custom_theme_file(
     workspace_path: &Path,
     theme_id: &str,
     css_content: &str,
+    overwrite: bool,
 ) -> Result<ThemeInfo, String> {
-    let clean_id = theme_id
+    // ID は CSS のセレクター・YAML・ファイル名に使われるため、区切りになる文字は `-` にする
+    let clean_id: String = theme_id
         .trim()
         .trim_end_matches(".css")
-        .replace(['/', '\\', ' '], "-");
-    if clean_id.is_empty() {
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    // 一覧の `local-handout` は themes/handout.css を指す
+    let clean_id = match clean_id.strip_prefix("local-") {
+        Some(rest) if is_builtin_id(rest) => rest.to_string(),
+        _ => clean_id,
+    };
+    if clean_id.trim_matches(['.', '-']).is_empty() {
         return Err("テーマ名を入力してください".to_string());
     }
 
@@ -222,16 +293,13 @@ pub fn save_custom_theme_file(
         .map_err(|e| format!("themesフォルダの作成に失敗しました: {}", e))?;
 
     let css_path = themes_dir.join(format!("{}.css", clean_id));
-    fs::write(&css_path, css_content)
+    if !overwrite && css_path.exists() {
+        return Err(format!("{}{}.css", THEME_EXISTS_PREFIX, clean_id));
+    }
+    let info = custom_theme_info(&clean_id, css_content, &css_path);
+    fs::write(&css_path, &info.css)
         .map_err(|e| format!("カスタムCSSの保存に失敗しました: {}", e))?;
-
-    Ok(ThemeInfo {
-        id: clean_id.clone(),
-        name: format!("Custom: {}.css", clean_id),
-        css: css_content.to_string(),
-        is_builtin: false,
-        file_path: Some(css_path.to_string_lossy().to_string()),
-    })
+    Ok(info)
 }
 
 /// 指定されたテーマID（または直接の `.css` パス）と追加インラインCSSから、最終的なテーマCSSを解決する
@@ -272,12 +340,12 @@ fn resolve_theme_css_impl(
     let direct_path = Path::new(requested);
     if allow_file_path && direct_path.is_file() {
         if let Ok(c) = fs::read_to_string(direct_path) {
-            resolved_css = c;
             resolved_id = direct_path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("custom")
                 .to_string();
+            resolved_css = retarget_theme_css(&c, &resolved_id);
         }
     }
 
@@ -327,6 +395,56 @@ mod tests {
         let (id, css) = resolve_theme_css_allowing_path(None, Some(&path_str), None);
         assert_eq!(id, "secret");
         assert!(css.contains(".x { color: red; }"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn copies_of_builtin_themes_match_their_new_id() {
+        let css = retarget_theme_css(THEME_HANDOUT_CSS, "my-handout");
+        assert!(css.contains(r#".lecture-render-root[data-lecture-theme="my-handout"] h1"#));
+        assert!(css.contains("body.mode-document.theme-my-handout,"));
+        assert!(!css.contains(r#"data-lecture-theme="handout""#));
+        assert!(!css.contains(".theme-handout"));
+        assert_eq!(retarget_theme_css(&css, "my-handout"), css);
+
+        let own = r#"[data-lecture-theme='mine'] h1 {} [data-lecture-theme=handout] h1 {}"#;
+        assert_eq!(retarget_theme_css(own, "mine"), own, "own id is in use");
+        assert_eq!(
+            retarget_theme_css(
+                "body.theme-a.x {} .theme-ab {} [data-lecture-theme=a] {}",
+                "v1.2"
+            ),
+            r#"body.theme-v1\.2.x {} .theme-ab {} [data-lecture-theme="v1.2"] {}"#
+        );
+    }
+
+    #[test]
+    fn saving_a_theme_asks_before_replacing_and_never_shadows_a_builtin() {
+        let tmp = std::env::temp_dir().join(format!("lectern_theme_save_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let saved = save_custom_theme_file(&tmp, "handout", THEME_HANDOUT_CSS, false).unwrap();
+        assert_eq!(saved.id, "local-handout");
+        assert!(saved.css.contains(r#"data-lecture-theme="local-handout""#));
+        assert!(tmp.join("themes/handout.css").is_file());
+        assert!(list_available_themes(Some(&tmp))
+            .iter()
+            .any(|t| t.id == saved.id && t.css == saved.css));
+
+        // 一覧の ID のまま保存しても、同じファイルを指す
+        let err = save_custom_theme_file(&tmp, "local-handout", "a", false).unwrap_err();
+        assert_eq!(err, "THEME_EXISTS:handout.css");
+        let again = save_custom_theme_file(&tmp, "local-handout", "a", true).unwrap();
+        assert_eq!(again.id, "local-handout");
+        assert_eq!(
+            fs::read_to_string(tmp.join("themes/handout.css")).unwrap(),
+            "a"
+        );
+
+        let odd = save_custom_theme_file(&tmp, "青 \"テーマ\"", "a", false).unwrap();
+        assert_eq!(odd.id, "青--テーマ-");
+        assert!(save_custom_theme_file(&tmp, " .. ", "a", false).is_err());
         let _ = fs::remove_dir_all(&tmp);
     }
 
