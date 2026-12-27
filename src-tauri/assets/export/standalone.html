@@ -411,7 +411,36 @@
       const slides = Array.from(document.querySelectorAll(".lecture-slide"));
       const liveRegion = document.getElementById("slide-live-region");
       if (slides.length <= 1) return;
-      let current = 0;
+      // 表示中（画面の中央に最も近い）のスライド。スクロールやページ内リンクで動いた後も、見えている位置から送る
+      function visibleSlide() {
+        const middle = window.innerHeight / 2;
+        let best = 0;
+        let bestDistance = Infinity;
+        slides.forEach(function (slide, idx) {
+          const box = slide.getBoundingClientRect();
+          const distance = Math.abs((box.top + box.bottom) / 2 - middle);
+          if (distance < bestDistance) {
+            best = idx;
+            bestDistance = distance;
+          }
+        });
+        return best;
+      }
+      // なめらかなスクロールの途中で続けて押されたときは、移動先から数える
+      let target = -1;
+      let targetTimer = null;
+      function moveBy(step, behavior) {
+        const from = target >= 0 ? target : visibleSlide();
+        const next = Math.max(0, Math.min(slides.length - 1, from + step));
+        target = next;
+        clearTimeout(targetTimer);
+        targetTimer = setTimeout(function () { target = -1; }, 700);
+        slides[next].scrollIntoView({ behavior: behavior, block: "center" });
+        announceSlide(next);
+      }
+      ["wheel", "touchstart", "mousedown", "hashchange"].forEach(function (type) {
+        window.addEventListener(type, function () { target = -1; }, { passive: true });
+      });
       function announceSlide(idx) {
         if (!liveRegion || !slides[idx]) return;
         const h = slides[idx].querySelector("h1, h2, h3");
@@ -419,18 +448,17 @@
         liveRegion.textContent = "スライド " + (idx + 1) + " / " + slides.length + (headingText ? ": " + headingText : "");
       }
       window.addEventListener("keydown", function (e) {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+        const el = e.target;
+        if (el && ((el.tagName === "INPUT" && el.type !== "checkbox") || el.tagName === "TEXTAREA" || el.tagName === "SELECT")) return;
         const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         const behavior = reduceMotion ? "auto" : "smooth";
         if (e.key === "ArrowRight" || e.key === "PageDown") {
           e.preventDefault();
-          current = Math.min(slides.length - 1, current + 1);
-          slides[current].scrollIntoView({ behavior: behavior, block: "center" });
-          announceSlide(current);
+          moveBy(1, behavior);
         } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
           e.preventDefault();
-          current = Math.max(0, current - 1);
-          slides[current].scrollIntoView({ behavior: behavior, block: "center" });
-          announceSlide(current);
+          moveBy(-1, behavior);
         }
       });
     })();

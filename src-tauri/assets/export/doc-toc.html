@@ -38,7 +38,13 @@
         const link = document.createElement("a");
         link.className = "doc-toc-item doc-toc-" + level;
         link.href = "#" + heading.id;
-        link.textContent = (heading.textContent || "").trim();
+        // 数式は表示用と読み上げ用の両方が入っているので、片方だけを使う
+        const copy = heading.cloneNode(true);
+        copy.querySelectorAll(".katex-mathml").forEach(function (math) {
+          math.parentElement.querySelectorAll(".katex-html").forEach(function (el) { el.remove(); });
+        });
+        copy.querySelectorAll("annotation").forEach(function (el) { el.remove(); });
+        link.textContent = (copy.textContent || "").replace(/\s+/g, " ").trim();
         link.addEventListener("click", function (e) {
           e.preventDefault();
           const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
