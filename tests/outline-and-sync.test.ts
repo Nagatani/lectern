@@ -178,6 +178,10 @@ describe("outline-and-sync: block structure shared with the converter", () => {
     ]);
   });
 
+  it("leaves no tag behind when removing HTML from headings", () => {
+    assert.deepEqual(texts("# a<!<!-- x -->-- y -->b\n"), ["1:ab@1"]);
+  });
+
   it("does not split slides inside comments, callouts or list fences", () => {
     const md =
       "# A\n<!--\n---\n-->\n> [!NOTE]\n> ---\n1. ```sh\n   ls\n   ```\n$$\na\n\nb\n$$\n---\n# B\n";

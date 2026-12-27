@@ -186,15 +186,27 @@ const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-+)[ \t]*$/;
 /** Lines that cannot be part of the paragraph above a Setext underline. */
 const NOT_PARAGRAPH_RE = /^\s*$|^ {0,3}(?:#{1,6}(?:\s|$)|>|[-*+]\s|\d{1,9}[.)]\s|<|(?:[-*_][ \t]*){3,}$)|^(?: {4}|\t)|^\s*\|/;
 
+/** Removes comments and tags, repeating so that the remains cannot join into a new tag. */
+function removeHtmlTags(text: string): string {
+  let current = text;
+  let previous: string;
+  do {
+    previous = current;
+    current = current.replace(/<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>/g, "");
+  } while (current !== previous);
+  return current;
+}
+
 /** Removes inline Markdown markup so the outline reads like the rendered heading. */
 export function stripInlineMarkup(text: string): string {
   const codes: string[] = [];
-  return text
-    .replace(/(`+)(.+?)\1(?!`)/g, (_m, _ticks: string, code: string) => `\u0000${codes.push(code.trim()) - 1}\u0000`)
-    .replace(/<!--.*?-->/g, "")
+  const withoutCode = text.replace(
+    /(`+)(.+?)\1(?!`)/g,
+    (_m, _ticks: string, code: string) => `\u0000${codes.push(code.trim()) - 1}\u0000`
+  );
+  return removeHtmlTags(withoutCode)
     .replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
     .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
-    .replace(/<\/?[a-zA-Z][^>]*>/g, "")
     .replace(/(\*{1,3}|~~)(?=\S)(.+?)(?<=\S)\1/g, "$2")
     .replace(/(?<![\p{L}\p{N}_])(_{1,3})(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}_])/gu, "$2")
     .replace(/\\([!-/:-@[-`{-~])/g, "$1")
