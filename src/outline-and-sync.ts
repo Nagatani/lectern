@@ -740,13 +740,17 @@ export function createOutlineQuickJump(deps: OutlineQuickJumpDeps): OutlineQuick
           class="outline-filter-input"
           placeholder="見出しを検索... (↑↓ で選択 / Enter でジャンプ)"
           aria-label="見出しを検索"
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls="outline-listbox"
           autocomplete="off"
           spellcheck="false"
         />
         <span class="outline-count" aria-live="polite">0</span>
         <button type="button" class="outline-close-btn" title="閉じる (Esc)" aria-label="閉じる">✕</button>
       </div>
-      <ul class="outline-list" role="listbox" aria-label="ドキュメント見出し一覧"></ul>
+      <ul id="outline-listbox" class="outline-list" role="listbox" aria-label="ドキュメント見出し一覧"></ul>
       <div class="outline-empty" hidden>見出しが見つかりません</div>
       <div class="outline-footer">
         <div class="outline-hints">
@@ -772,6 +776,8 @@ export function createOutlineQuickJump(deps: OutlineQuickJumpDeps): OutlineQuick
   let selectedIndex = 0;
 
   const updateSelectionClasses = (scrollIntoView = true): void => {
+    if (selectedIndex >= 0) elFilter.setAttribute("aria-activedescendant", `outline-option-${selectedIndex}`);
+    else elFilter.removeAttribute("aria-activedescendant");
     const items = elList.querySelectorAll<HTMLLIElement>(".outline-item");
     items.forEach((li, idx) => {
       const isSelected = idx === selectedIndex;
@@ -802,6 +808,7 @@ export function createOutlineQuickJump(deps: OutlineQuickJumpDeps): OutlineQuick
       elEmpty.hidden = false;
       elList.innerHTML = "";
       selectedIndex = -1;
+      updateSelectionClasses(false);
       return;
     }
 
@@ -815,6 +822,7 @@ export function createOutlineQuickJump(deps: OutlineQuickJumpDeps): OutlineQuick
       elEmpty.hidden = false;
       elList.innerHTML = "";
       selectedIndex = -1;
+      updateSelectionClasses(false);
       return;
     }
 
@@ -844,6 +852,7 @@ export function createOutlineQuickJump(deps: OutlineQuickJumpDeps): OutlineQuick
       li.setAttribute("role", "option");
       li.setAttribute("aria-selected", String(idx === selectedIndex));
       li.dataset.index = String(idx);
+      li.id = `outline-option-${idx}`;
 
       const badge = document.createElement("span");
       badge.className = "outline-level-badge";
