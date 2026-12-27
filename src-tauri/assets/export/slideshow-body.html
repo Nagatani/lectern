@@ -175,8 +175,21 @@
         hasNote: getSlideNote(s).length > 0
       }));
 
+      // 見出しなどの id を含むスライドの番号（なければ -1）
+      function findSlideByAnchor(fragment) {
+        let id = fragment;
+        try { id = decodeURIComponent(fragment); } catch (_) {}
+        if (!id) return -1;
+        const sel = CSS.escape(id);
+        return slides.findIndex((s) => s.querySelector('[id="' + sel + '"], a[name="' + sel + '"]'));
+      }
+
       function parseHashIndex() {
         const m = /^#(\d+)$/.exec(window.location.hash);
+        if (!m) {
+          const anchored = findSlideByAnchor(window.location.hash.slice(1));
+          if (anchored >= 0) return anchored;
+        }
         // アプリの「スライドショーを開始」は <html data-start-slide="N"> で開始位置を渡す
         const start = m ? m[1] : document.documentElement.getAttribute("data-start-slide");
         if (!start || !/^\d+$/.test(start)) return 0;
@@ -644,6 +657,18 @@
           setToc(false);
         }
       });
+
+      // ページ内リンク: 移動先の見出しがあるスライドを表示する
+      document.addEventListener("click", (e) => {
+        const link = e.target instanceof Element ? e.target.closest('.lecture-slide a[href^="#"]') : null;
+        if (!link) return;
+        const fragment = link.getAttribute("href").slice(1);
+        const index = findSlideByAnchor(fragment);
+        if (index < 0 && /^\d+$/.test(fragment)) return; // "#3" はスライド番号
+        e.preventDefault();
+        // 一覧表示中のクリックは、スライドの選択として扱う
+        if (index >= 0 && !inOverview) goTo(index);
+      }, true);
 
       window.addEventListener("keydown", (e) => {
         const target = e.target;

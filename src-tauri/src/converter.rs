@@ -9,6 +9,7 @@ use syntect::highlighting::ThemeSet;
 use syntect::html::highlighted_html_for_string;
 use syntect::parsing::SyntaxSet;
 
+use crate::heading_ids::assign_heading_ids;
 use crate::slide_layout::{
     background_section_attrs, column_template, cover_background, cover_color_attrs, cover_variant,
     extract_background, extract_directives, render_background, render_cover_body,
@@ -87,12 +88,13 @@ fn normalize_title_for_compare(text: &str) -> String {
         .collect()
 }
 
-/// 本文の最初のブロックが、フロントマターの `title` と同じ内容の H1 ならその行を取り除く。
+/// 本文の最初のブロックが、フロントマターの `title` と同じ内容の H1 ならその行を取り除き、
+/// 残りの本文と取り除いた行を返す。
 /// 比較では空白・区切り記号（`：` `・` `-` など）の違いを無視する
-fn strip_duplicate_title_heading(body: &str, title: &str) -> String {
+fn strip_duplicate_title_heading(body: &str, title: &str) -> (String, Option<String>) {
     let wanted = normalize_title_for_compare(title);
     if wanted.is_empty() {
-        return body.to_string();
+        return (body.to_string(), None);
     }
     let mut offset = 0;
     for line in body.split_inclusive('\n') {
@@ -112,11 +114,11 @@ fn strip_duplicate_title_heading(body: &str, title: &str) -> String {
             let mut out = String::with_capacity(body.len());
             out.push_str(&body[..offset]);
             out.push_str(&body[offset + line.len()..]);
-            return out;
+            return (out, Some(line.to_string()));
         }
         break;
     }
-    body.to_string()
+    (body.to_string(), None)
 }
 
 /// `mode:` の値を "document" / "slide" に正規化する（不明な値は None）
@@ -281,8 +283,8 @@ pub fn compile_lecture_markdown_with_image_mode(
     let (meta, body_md) = parse_frontmatter(markdown);
     // ドキュメント形式では見出しブロックにタイトルを表示するので、本文先頭の同じ H1 は省く
     // （スライド形式では、見出しだけのスライドが空になりスライド番号がずれるため省かない）
-    let body_md = if mode == "slide" {
-        body_md
+    let (body_md, omitted_title_md) = if mode == "slide" {
+        (body_md, None)
     } else {
         strip_duplicate_title_heading(&body_md, &meta.title)
     };
@@ -436,6 +438,11 @@ pub fn compile_lecture_markdown_with_image_mode(
         );
         final_html.push_str(&doc_inner);
     }
+
+    // ページ内リンク用の見出し id（スライドや段組みをまたいで重複しないよう、全体に一括で付ける）
+    let omitted_title_html = omitted_title_md
+        .map(|md| render_markdown_chunk(&md, ss, theme, None, &mut 0, false, image_mode));
+    let final_html = assign_heading_ids(&final_html, omitted_title_html.as_deref());
 
     // HTMLタグ `<img src="...">` で直書きされたローカル画像も Base64 Data URI に変換
     let final_html = rewrite_local_images_in_html(&final_html, base_dir, image_mode);
@@ -2752,18 +2759,28 @@ title: 発表者ビューテスト
         let body = "\n# 第1回：分割統治法と漸化式の解析\n\n本文\n";
         assert_eq!(
             strip_duplicate_title_heading(body, "第1回 分割統治法と漸化式の解析"),
-            "\n\n本文\n"
+            (
+                "\n\n本文\n".to_string(),
+                Some("# 第1回：分割統治法と漸化式の解析\n".to_string())
+            )
         );
         // 内容が違う / H2 / 本文の途中の H1 は残す
-        assert_eq!(strip_duplicate_title_heading(body, "第2回 別の話"), body);
+        let unchanged = |s: &str| (s.to_string(), None);
+        assert_eq!(
+            strip_duplicate_title_heading(body, "第2回 別の話"),
+            unchanged(body)
+        );
         let h2 = "## 第1回 分割統治法\n";
-        assert_eq!(strip_duplicate_title_heading(h2, "第1回 分割統治法"), h2);
+        assert_eq!(
+            strip_duplicate_title_heading(h2, "第1回 分割統治法"),
+            unchanged(h2)
+        );
         let later = "前置き\n\n# 第1回 分割統治法\n";
         assert_eq!(
             strip_duplicate_title_heading(later, "第1回 分割統治法"),
-            later
+            unchanged(later)
         );
-        assert_eq!(strip_duplicate_title_heading(body, ""), body);
+        assert_eq!(strip_duplicate_title_heading(body, ""), unchanged(body));
 
         let md = "---\ntitle: Intro to *Rust*\n---\n# Intro to Rust\n\nText\n";
         let doc = compile_lecture_markdown(md, "document").html;
@@ -2773,6 +2790,27 @@ title: 発表者ビューテスト
             slide.matches("Intro to").count() >= 2,
             "slides keep the heading"
         );
+    }
+
+    #[test]
+    fn heading_ids_are_unique_and_shared_between_modes() {
+        let md = "---\ntitle: 第1回 導入\n---\n# 第1回：導入\n\n[移動](#演習-1)\n\n---\n\n## 演習\n\n---\n\n## 演習\n\n```html\n<h2>演習</h2>\n```\n";
+        for mode in ["document", "slide"] {
+            let html = compile_lecture_markdown(md, mode).html;
+            for id in ["第1回導入", "演習", "演習-1"] {
+                assert_eq!(
+                    html.matches(&format!(r#" id="{id}""#)).count(),
+                    1,
+                    "{mode} {id}: {html}"
+                );
+            }
+            assert!(!html.contains(r#"id="演習-2""#), "{html}");
+        }
+        // 本文にタイトルと同じ見出しがなければ、タイトル自身へリンクできる
+        for mode in ["document", "slide"] {
+            let html = compile_lecture_markdown("---\ntitle: 導入\n---\n## 本文\n", mode).html;
+            assert!(html.contains(r#"<h1 id="導入""#), "{html}");
+        }
     }
 
     #[test]
@@ -2835,7 +2873,7 @@ title: 発表者ビューテスト
         assert!(html.contains(r#"data-cover="left""#));
         assert!(html.contains("--bg-split:40%;"));
         assert_eq!(html.matches("slide-bg-img").count(), 1, "背景は表紙だけ");
-        assert!(html.contains(r#"<h1 class="cover-title">講義</h1>"#));
+        assert!(html.contains(r#"<h1 id="講義" class="cover-title">講義</h1>"#));
 
         // ドキュメント形式の見出しは従来どおり
         let doc = compile_lecture_markdown(md, "document").html;

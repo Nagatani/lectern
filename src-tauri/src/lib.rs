@@ -1,6 +1,7 @@
 pub mod converter;
 pub mod embed;
 pub mod fs_ops;
+mod heading_ids;
 pub mod pdf;
 pub mod search;
 mod slide_layout;
