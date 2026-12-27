@@ -326,7 +326,7 @@ pub fn compile_lecture_markdown_with_image_mode(
 
         // フロントマターの Marp 互換グローバル指定（class / paginate / backgroundColor / color / footer）
         let mut directive_state = DirectiveState::from_frontmatter(&frontmatter_entries(
-            split_frontmatter(&markdown.replace("\r\n", "\n"))
+            split_frontmatter(&normalize_source(markdown))
                 .map(|(yaml, _)| yaml)
                 .unwrap_or(""),
         ));
@@ -536,7 +536,7 @@ fn slide_section_html(s: &SlideSection) -> String {
 /// 先頭の YAML フロントマター (`--- ... ---`) を抽出する
 fn parse_frontmatter(input: &str) -> (FrontMatter, String) {
     let mut meta = FrontMatter::default();
-    let normalized = input.replace("\r\n", "\n");
+    let normalized = normalize_source(input);
 
     let Some((yaml_block, remainder)) = split_frontmatter(&normalized) else {
         return (meta, normalized);
@@ -603,6 +603,14 @@ fn parse_frontmatter(input: &str) -> (FrontMatter, String) {
 
 /// 先頭の `---` 〜 `---` を (YAML 部分, 本文) に分ける。
 /// 閉じの `---` がファイル末尾（後ろに改行なし）でも、中身が空 (`---\n---`) でも認識する
+/// 先頭の BOM を除き、改行を LF にそろえる
+fn normalize_source(input: &str) -> String {
+    input
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(input)
+        .replace("\r\n", "\n")
+}
+
 fn split_frontmatter(normalized: &str) -> Option<(&str, &str)> {
     let after_open = normalized.strip_prefix("---\n")?;
     if let Some(rest) = after_open.strip_prefix("---\n") {

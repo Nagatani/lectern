@@ -68,7 +68,14 @@ import {
   handleClipboardImagePaste,
   type SettingsController,
 } from "./settings-and-paste";
-import { FileMtimeTracker, isSaveConflictError } from "./file-sync";
+import {
+  acceptedPrefixes,
+  decodeText,
+  encodeText,
+  FileMtimeTracker,
+  saveObstacle,
+  type SaveObstacle,
+} from "./file-sync";
 import { renderMathAndDiagrams } from "./preview-render";
 import { sanitizePreviewHtml } from "./sanitize";
 import { interceptLinkClicks, type LinkTarget } from "./link-navigation";
@@ -1121,6 +1128,7 @@ function captureEditorSnapshot(): EditorTabSnapshot {
 interface FileWithMeta {
   content: string;
   mtime_ms: number | null;
+  has_bom: boolean;
 }
 
 const fileMtimes = new FileMtimeTracker();
@@ -1137,9 +1145,14 @@ const sessionStore = new SessionStore(
 
 async function readFileTracked(filePath: string): Promise<string> {
   const res = await invoke<FileWithMeta>("read_markdown_file_with_meta", { filePath });
+  const { content, format } = decodeText(res.content, res.has_bom);
   fileMtimes.record(filePath, res.mtime_ms);
-  return res.content;
+  fileMtimes.setFormat(filePath, format);
+  return content;
 }
+
+/** 読み取り専用のファイルを上書きしてよいと答えたファイル（保存のたびに確認しない） */
+const readonlyAccepted = new Set<string>();
 
 /** ファイルごとの保存処理。保存中に次の保存が始まると、直前の自分の保存を外部変更と誤認するため順に行う */
 const pendingWrites = new Map<string, Promise<unknown>>();
@@ -1161,8 +1174,8 @@ async function writeFileTracked(
 }
 
 /**
- * Saves `content`, refusing to silently overwrite a file that another application changed
- * after it was opened: the user is asked (native dialog) whether to overwrite.
+ * Saves `content`, refusing to silently overwrite a file that another application changed,
+ * recreate one that was deleted or moved, or replace a read-only one: the user is asked first.
  * Returns false when the user cancels. Other I/O errors are thrown.
  */
 async function writeFileChecked(
@@ -1170,55 +1183,131 @@ async function writeFileChecked(
   content: string,
   displayName: string
 ): Promise<boolean> {
-  const save = (expectedMtimeMs: number | null) =>
-    invoke<number | null>("save_markdown_file", { filePath, content, expectedMtimeMs });
-  try {
-    fileMtimes.record(filePath, await save(fileMtimes.get(filePath)));
-  } catch (err) {
-    if (!isSaveConflictError(err)) throw err;
-    if (!(await confirmOverwriteExternalChange(displayName))) {
-      autoSavePaused.add(normalizeTabPath(filePath));
-      setStatus(`保存を中止しました（外部で変更されています）: ${displayName}`);
-      return false;
+  const key = normalizeTabPath(filePath);
+  const accepted = new Set<SaveObstacle>(readonlyAccepted.has(key) ? ["readonly"] : []);
+  for (;;) {
+    try {
+      const mtime = await invoke<number | null>("save_markdown_file", {
+        filePath,
+        content: encodeText(content, fileMtimes.getFormat(filePath)),
+        expectedMtimeMs: fileMtimes.get(filePath),
+        accepted: acceptedPrefixes(accepted),
+      });
+      fileMtimes.record(filePath, mtime);
+      break;
+    } catch (err) {
+      const obstacle = saveObstacle(err);
+      if (!obstacle || accepted.has(obstacle)) throw err;
+      if (!(await confirmSaveObstacle(obstacle, displayName))) {
+        autoSavePaused.add(key);
+        setStatus(`保存を中止しました: ${displayName}`);
+        return false;
+      }
+      accepted.add(obstacle);
+      if (obstacle === "readonly") readonlyAccepted.add(key);
     }
-    fileMtimes.record(filePath, await save(null));
   }
-  autoSavePaused.delete(normalizeTabPath(filePath));
+  autoSavePaused.delete(key);
+  const tab = editorTabBar?.findTabByPath(filePath);
+  if (tab?.isMissing) {
+    editorTabBar?.setTabMissing(false, tab.id);
+    void fileExplorer?.refresh();
+  }
   workspaceSearch?.refresh();
   return true;
 }
 
+/** 開いているすべてのファイルについて、他のアプリによる変更・削除を確かめる（ウィンドウに戻ったとき） */
+async function checkExternalChanges(): Promise<void> {
+  const missing: string[] = [];
+  for (const { id } of editorTabBar?.getTabs() ?? []) {
+    if (await checkExternalChange(id)) missing.push(editorTabBar?.getTab(id)?.fileName ?? id);
+  }
+  if (missing.length === 0) return;
+  reportError(
+    missing.length === 1
+      ? `「${missing[0]}」が見つかりません`
+      : `${missing.length} 件のファイルが見つかりません`,
+    `${missing.length === 1 ? "" : `${missing.join("、")}。`}他のアプリで削除または名前の変更・移動が行われた可能性があります。内容は未保存の状態で残しています`
+  );
+  void fileExplorer?.refresh();
+}
+
 /**
- * When the window regains focus, reload the active file if it changed on disk and has
- * no unsaved edits. Files with unsaved edits are left alone; saving them will prompt.
+ * Reloads a tab whose file changed on disk, unless it has unsaved edits (saving those will prompt).
+ * Returns true when the file has just been found missing; the tab is then kept as unsaved.
  */
-async function reloadActiveFileIfChangedExternally(): Promise<void> {
-  const filePath = state.currentFilePath;
-  if (!filePath || state.isDirty) return;
-  const diskMtime = await invoke<number | null>("get_file_mtime", { filePath });
-  if (!fileMtimes.hasExternalChange(filePath, diskMtime)) return;
+async function checkExternalChange(tabId: string): Promise<boolean> {
+  const filePath = editorTabBar?.getTab(tabId)?.filePath;
+  if (!filePath || pendingWrites.has(normalizeTabPath(filePath))) return false;
   try {
-    const { content, mtime_ms } = await invoke<FileWithMeta>("read_markdown_file_with_meta", { filePath });
-    // 読み込み中に入力やタブの切り替えがあれば反映しない。更新時刻も記録せず、保存時の確認に任せる
-    if (state.currentFilePath !== filePath || state.isDirty) return;
+    const diskMtime = await invoke<number | null>("get_file_mtime", { filePath });
+    /** 確認中に入力・保存・改名・タブを閉じる操作があれば null */
+    const current = (): EditorTabDocument | null => {
+      const tab = editorTabBar?.getTab(tabId);
+      return tab && tab.filePath === filePath && !pendingWrites.has(tab.id) ? tab : null;
+    };
+    const tab = current();
+    if (!tab) return false;
+    if (diskMtime === null) {
+      if (tab.isMissing || fileMtimes.get(filePath) === null) return false;
+      editorTabBar?.setTabMissing(true, tab.id);
+      autoSavePaused.add(tab.id);
+      clearAutoSaveTimer(tab.id);
+      if (editorTabBar?.getActiveTab()?.id === tab.id) markDirty(true);
+      else editorTabBar?.setTabDirty(true, tab.id);
+      return true;
+    }
+
+    const reappeared = Boolean(tab.isMissing);
+    if (!reappeared && (tab.isDirty || !fileMtimes.hasExternalChange(filePath, diskMtime))) return false;
+    const { content: raw, mtime_ms, has_bom } = await invoke<FileWithMeta>(
+      "read_markdown_file_with_meta",
+      { filePath }
+    );
+    const { content, format } = decodeText(raw, has_bom);
+    // 読み込み中に変わっていれば反映しない。更新時刻も記録せず、保存時の確認に任せる
+    const latest = current();
+    if (!latest) return false;
+    if (reappeared) {
+      editorTabBar?.setTabMissing(false, latest.id);
+      autoSavePaused.delete(latest.id);
+      if (currentTabContent(latest) !== content) return false;
+      fileMtimes.record(filePath, mtime_ms);
+      fileMtimes.setFormat(filePath, format);
+      markTabSaved(latest.id, content);
+      return false;
+    }
+    if (latest.isDirty) return false;
     fileMtimes.record(filePath, mtime_ms);
-    if (content === elEditor.value) return;
+    fileMtimes.setFormat(filePath, format);
+    if (currentTabContent(latest) !== content) showReloadedContent(latest, content);
+  } catch (err) {
+    reportError("外部での変更を読み込めませんでした", err);
+  }
+  return false;
+}
+
+/** 外部で変更された内容をタブに反映する（カーソルとスクロールの位置は保ち、元に戻す操作もできる） */
+function showReloadedContent(tab: EditorTabDocument, content: string): void {
+  const isActive = editorTabBar?.getActiveTab()?.id === tab.id;
+  if (isActive) {
     const { selectionStart, selectionEnd, scrollTop } = elEditor;
     recordEdit(content);
     setEditorBaseline(content);
     const max = content.length;
     elEditor.setSelectionRange(Math.min(selectionStart, max), Math.min(selectionEnd, max));
     elEditor.scrollTop = scrollTop;
-    editorTabBar?.updateActiveSnapshot({ content });
-    const activeTab = editorTabBar?.getActiveTab();
-    if (activeTab) activeTab.content = content;
+    tab.content = content;
     markDirty(false);
     updateLineNumbersAndStats();
     scheduleCompile();
-    setStatus(`外部での変更を読み込みました: ${state.currentFileName}`);
-  } catch (err) {
-    reportError("外部での変更を読み込めませんでした", err);
+  } else {
+    const at = { start: tab.selectionStart, end: tab.selectionEnd };
+    tab.history?.record(tab.content, content, at, at);
+    tab.content = content;
   }
+  setStatus(`外部での変更を読み込みました: ${tab.fileName}`);
 }
 
 /** タブの現在の内容（表示中のタブはエディタの内容） */
@@ -1285,7 +1374,9 @@ async function saveTabAs(tabId: string): Promise<boolean> {
     if (!latest) return false;
     const content = currentTabContent(latest);
     // 上書きの確認は保存ダイアログで済んでいるので、既知の更新時刻による競合チェックは行わない
+    const format = fileMtimes.getFormat(latest.filePath);
     fileMtimes.forget(picked);
+    fileMtimes.setFormat(picked, format);
     if (!(await writeFileTracked(picked, content, newName))) return false;
 
     // 保存先のファイルを別タブで開いていた場合、その内容は今書き込んだもので置き換わる
@@ -1507,15 +1598,45 @@ function setupFileExplorer(): FileExplorerController {
       });
     },
     onDeleteEntry: async (targetPath, displayName, isDir) => {
-      const kindLabel = isDir ? "フォルダ（中身も含む）" : "ファイル";
-      const confirmName = await promptModal(
-        `${kindLabel}の削除確認`,
-        `「${displayName}」を削除しますか？ 決定を押すと削除されます。`,
-        displayName
+      const kindLabel = isDir ? "フォルダ" : "ファイル";
+      const key = normalizeTabPath(targetPath);
+      const unsaved = (editorTabBar?.getDirtyTabs() ?? []).filter(
+        (t) => t.id === key || (isDir && t.id.startsWith(key + "/"))
       );
-      if (!confirmName) return false;
-      await invoke("delete_workspace_entry", { targetPath });
-      return true;
+      const unsavedNote =
+        unsaved.length > 0
+          ? `開いている ${unsaved.length} 件のファイルに未保存の変更があります。その変更は失われます。`
+          : "";
+      const confirmed = await confirmOverwrite(
+        `「${displayName}」${isDir ? "とその中身" : ""}をゴミ箱へ移動しますか？${unsavedNote}`,
+        `${kindLabel}をゴミ箱へ移動`,
+        "ゴミ箱へ移動"
+      );
+      if (!confirmed) return false;
+      try {
+        await invoke("delete_workspace_entry", { targetPath, permanent: false });
+        setStatus(`ゴミ箱へ移動しました: ${displayName}`);
+        return true;
+      } catch (err) {
+        if (!String(err).startsWith("ゴミ箱へ移動できませんでした")) {
+          reportError(`「${displayName}」を削除できませんでした`, err);
+          return false;
+        }
+        const permanent = await confirmOverwrite(
+          `${String(err)}。ゴミ箱を使わずに完全に削除しますか？ この操作は元に戻せません。`,
+          "ゴミ箱を使えません",
+          "完全に削除"
+        );
+        if (!permanent) return false;
+      }
+      try {
+        await invoke("delete_workspace_entry", { targetPath, permanent: true });
+        setStatus(`削除しました: ${displayName}`);
+        return true;
+      } catch (err) {
+        reportError(`「${displayName}」を削除できませんでした`, err);
+        return false;
+      }
     },
     onBatchExport: (dirPath) => openBatchExport(dirPath),
     onRevealInExplorer: async (targetPath) => {
@@ -1700,7 +1821,7 @@ async function offerUnsavedRecovery(): Promise<void> {
     let disk: string | null = null;
     if (!isUntitledId(key)) {
       try {
-        disk = await invoke<string>("read_markdown_file", { filePath: key });
+        disk = decodeText(await invoke<string>("read_markdown_file", { filePath: key }), false).content;
       } catch {
         disk = null;
       }
@@ -3693,23 +3814,43 @@ async function setupNativeMenuListener(): Promise<void> {
 }
 
 /** Asks whether to overwrite a file that another application changed. Defaults to cancel. */
-function confirmOverwriteExternalChange(fileName: string): Promise<boolean> {
-  return confirmOverwrite(
-    `「${fileName}」は開いた後に他のアプリで変更されています。Lectern の内容で上書き保存しますか？（外部での変更は失われます）`,
-    "⚠️ ファイルが外部で変更されています"
-  );
+function confirmSaveObstacle(obstacle: SaveObstacle, fileName: string): Promise<boolean> {
+  switch (obstacle) {
+    case "conflict":
+      return confirmOverwrite(
+        `「${fileName}」は開いた後に他のアプリで変更されています。Lectern の内容で上書き保存しますか？（外部での変更は失われます）`,
+        "⚠️ ファイルが外部で変更されています"
+      );
+    case "missing":
+      return confirmOverwrite(
+        `「${fileName}」は他のアプリで削除されたか、名前の変更・移動が行われています。元の場所に作り直して保存しますか？（別の場所に保存するには、キャンセルして「名前を付けて保存」を選んでください）`,
+        "⚠️ ファイルが見つかりません",
+        "作り直して保存"
+      );
+    case "readonly":
+      return confirmOverwrite(
+        `「${fileName}」は読み取り専用です。上書き保存しますか？`,
+        "⚠️ 読み取り専用のファイルです"
+      );
+  }
 }
 
 let overwritePromptQueue: Promise<unknown> = Promise.resolve();
 
 /** 上書きの確認。続けて呼ばれたときは、前の確認が終わってから表示する */
-function confirmOverwrite(message: string, title: string): Promise<boolean> {
+function confirmOverwrite(
+  message: string,
+  title: string,
+  confirmLabel = "上書き保存"
+): Promise<boolean> {
   const ask = overwritePromptQueue.then(
     () =>
       new Promise<boolean>((resolve) => {
         const titleEl = modalExternalChange.querySelector<HTMLElement>(".dialog-title");
         if (titleEl) titleEl.textContent = title;
         modalExternalChangeDesc.textContent = message;
+        const okEl = modalExternalChange.querySelector<HTMLElement>('button[value="overwrite"]');
+        if (okEl) okEl.textContent = confirmLabel;
         modalExternalChange.returnValue = "";
         modalExternalChange.addEventListener(
           "close",
@@ -3774,7 +3915,7 @@ function confirmUnsavedBeforeClose(opts: {
 async function setupExternalChangeReload(): Promise<void> {
   try {
     await getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (focused) void reloadActiveFileIfChangedExternally();
+      if (focused) void checkExternalChanges();
     });
   } catch (_) {
     // Ignore when running outside Tauri
