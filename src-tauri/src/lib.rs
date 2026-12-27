@@ -1045,10 +1045,24 @@ fn start_slideshow(
 
     let dir = std::env::temp_dir().join("lectern-slideshow");
     fs::create_dir_all(&dir).map_err(|e| format!("一時フォルダを作成できません: {}", e))?;
-    let out = dir.join(file_name.replace(".html", "-slideshow.html"));
+    let out = dir.join(slideshow_temp_name(
+        &file_name,
+        source_path.as_deref(),
+        &markdown,
+    ));
     write_file_utf8(&out, &html)?;
     open_with_default_app(&out)?;
     Ok(out.to_string_lossy().to_string())
+}
+
+/// 発表用の一時ファイル名。別フォルダの同名ファイルや無題のファイルで上書きし合わないように、
+/// 元ファイルのパス（無題なら内容）から求めた値を付ける
+fn slideshow_temp_name(file_name: &str, source_path: Option<&str>, markdown: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source_path.unwrap_or(markdown).hash(&mut hasher);
+    let stem = file_name.strip_suffix(".html").unwrap_or(file_name);
+    format!("{}-{:016x}-slideshow.html", stem, hasher.finish())
 }
 
 /// `<html ...>` に開始スライド番号 `data-start-slide` を付ける
@@ -1721,6 +1735,21 @@ mod tests {
             "<!DOCTYPE html>\n<html data-start-slide=\"3\" lang=\"ja\"><body></body></html>"
         );
         assert_eq!(with_start_slide("<p>no root</p>", 2), "<p>no root</p>");
+    }
+
+    #[test]
+    fn slideshow_temp_files_are_kept_apart_per_source() {
+        let name = |source: Option<&str>, md: &str| slideshow_temp_name("slides.html", source, md);
+        assert_eq!(
+            name(Some("/a/slides.md"), "x"),
+            name(Some("/a/slides.md"), "y")
+        );
+        assert_ne!(
+            name(Some("/a/slides.md"), "x"),
+            name(Some("/b/slides.md"), "x")
+        );
+        assert_ne!(name(None, "x"), name(None, "y"));
+        assert!(name(None, "x").ends_with("-slideshow.html"));
     }
 
     #[test]
