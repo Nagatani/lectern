@@ -1,6 +1,6 @@
 
         @page {
-          size: 16in 9in;
+          size: 1120px 630px;
           margin: 0;
         }
         body.mode-slide .lecture-render-root {
@@ -146,8 +146,8 @@
             gap: 0;
           }
           .lecture-slide {
-            width: 100vw;
-            height: 100vh;
+            width: 1120px;
+            height: 630px;
             border: none;
             border-radius: 0;
             box-shadow: none;

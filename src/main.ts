@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
+import "../src-tauri/assets/export/page-slide.css";
 import "../src-tauri/assets/export/slide-layouts.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
 import { EditHistory, type EditSelection, type HistoryStep } from "./edit-history";
@@ -15,10 +16,13 @@ import { type BatchExportController, type BatchKind, type BatchSourceFile, setup
 import {
   buildHandoutBody,
   computeHandoutLayout,
+  fitNote,
   HANDOUT_OPTIONS_STORAGE_KEY,
+  type HandoutLayout,
   type HandoutOptions,
   type HandoutSlide,
   parseHandoutOptions,
+  SLIDE_WIDTH_PX,
 } from "./handout-layout";
 import {
   createWorkspaceSearch,
@@ -1053,6 +1057,15 @@ async function compileCurrentMarkdown(): Promise<void> {
     }
   }
 }
+
+/** スライドは出力と同じ 1120px 幅で組み、プレビューの幅に合わせて縮小表示する */
+function updateSlideScale(): void {
+  const { paddingLeft, paddingRight } = getComputedStyle(elPreviewViewport);
+  const width = elPreviewViewport.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+  if (width <= 0) return;
+  elPreviewContent.style.setProperty("--slide-scale", String(Math.min(1, width / SLIDE_WIDTH_PX)));
+}
+new ResizeObserver(updateSlideScale).observe(elPreviewViewport);
 
 function updateSlideVisibility(): void {
   if (state.mode !== "slide") {
@@ -2278,6 +2291,33 @@ function setupHandoutDialog(): void {
 }
 
 /** 配布資料 PDF を出力する（outputPath を指定するとダイアログを出さずに上書き） */
+/** ノートを枠に合わせて縮める。入りきらず末尾を省いたスライドの番号を返す */
+function fitHandoutNotes(slides: HandoutSlide[], layout: HandoutLayout): number[] {
+  const box = document.createElement("div");
+  // 寸法と余白は page-handout.css の .handout-notes.is-speaker と同じ。
+  // PDF を作るブラウザとの字幅の差を見込んで、少し狭い枠で測る
+  box.style.cssText =
+    `position:fixed;left:-9999px;top:0;visibility:hidden;box-sizing:border-box;padding:1mm 2mm;` +
+    `width:${layout.notesWidthMm * 0.97}mm;height:${layout.notesHeightMm * 0.97}mm;overflow:hidden;` +
+    `border:0.6mm solid;line-height:1.5;white-space:pre-wrap;word-break:break-word;` +
+    `font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP","Segoe UI",sans-serif;`;
+  document.body.append(box);
+  const truncated: number[] = [];
+  slides.forEach((slide, i) => {
+    if (!slide.note) return;
+    const fitted = fitNote(slide.note, (text, fontPt) => {
+      box.style.fontSize = `${fontPt}pt`;
+      box.textContent = text;
+      return box.scrollHeight <= box.clientHeight;
+    });
+    slide.note = fitted.text;
+    slide.noteFontPt = fitted.fontPt;
+    if (fitted.truncated) truncated.push(i + 1);
+  });
+  box.remove();
+  return truncated;
+}
+
 async function runHandoutExport(options: HandoutOptions, outputPath?: string): Promise<void> {
   const label = exportKindLabel("handout");
   if (state.isDirty && state.currentFilePath) {
@@ -2297,6 +2337,7 @@ async function runHandoutExport(options: HandoutOptions, outputPath?: string): P
 
     const layout = computeHandoutLayout(options);
     const perPage = layout.cols * layout.rows;
+    const truncatedNotes = options.notes === "speaker" ? fitHandoutNotes(slides, layout) : [];
     const title = state.lastCompileResult?.title || state.currentFileName || "";
     let suggestedPath: string | null = previous?.kind === "handout" ? previous.outputPath : null;
     if (!suggestedPath && sourcePath) {
@@ -2319,11 +2360,23 @@ async function runHandoutExport(options: HandoutOptions, outputPath?: string): P
       return;
     }
     if (sourcePath) {
-      exportHistory.record(sourcePath, { kind: "handout", outputPath: res.output_path, mode: "slide" });
+      exportHistory.record(sourcePath, {
+        kind: "handout",
+        outputPath: res.output_path,
+        mode: "slide",
+        handout: options,
+      });
       updateExportMenuState();
     }
     setStatus(res.message);
     showExportToast(`${label}出力完了`, res.message, res.output_path);
+    if (truncatedNotes.length > 0) {
+      showActionToast(
+        "入りきらないスピーカーノートがあります",
+        `スライド ${truncatedNotes.join("、")} のノートは、末尾を省略しました。1 ページの枚数を減らすと、すべて載せられます。`,
+        { variant: "error" }
+      );
+    }
     showMissingImagesToast(`見つからない画像が ${currentMissingImages.length} 件あります（出力には含まれていません）`);
   } catch (err) {
     const detail = String(err);
@@ -2559,7 +2612,10 @@ interface ExportRunOptions {
 /** HTML / PDF / スライドショー HTML の出力（保存 → レンダリング確定 → 出力先選択 → 書き出し） */
 async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise<void> {
   if (kind === "handout") {
-    if (opts.outputPath) await runHandoutExport(loadHandoutOptions(), opts.outputPath);
+    if (opts.outputPath) await runHandoutExport(
+        exportHistory.get(state.currentFilePath)?.handout ?? loadHandoutOptions(),
+        opts.outputPath
+      );
     else openHandoutDialog();
     return;
   }

@@ -1304,6 +1304,7 @@ fn build_standalone_html_parts(
             ("title", &title),
             ("favicon_data_uri", &favicon_data_uri),
             ("katex_inlined_css", INLINED_KATEX_CSS),
+            ("print_css", include_str!("../assets/export/print.css")),
             ("page_css", page_css),
             ("doc_toc_css", doc_toc_css),
             ("custom_theme_style", &custom_theme_style),

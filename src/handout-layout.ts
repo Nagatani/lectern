@@ -46,6 +46,9 @@ const PX_PER_MM = 96 / 25.4;
 const PAGE_MARGIN_MM = 10;
 const HEADER_HEIGHT_MM = 7;
 const GAP_MM = 5;
+/** スライドの枠線の太さと、スライドとメモ欄の間隔（page-handout.css と同じ値） */
+const FRAME_BORDER_MM = 0.3;
+const NOTES_GAP_MM = 4;
 
 export function parseHandoutOptions(raw: string | null): HandoutOptions {
   const d = DEFAULT_HANDOUT_OPTIONS;
@@ -76,6 +79,9 @@ export interface HandoutLayout {
   slideHeightMm: number;
   /** スライド（1120px 幅）に掛ける縮小率 */
   scale: number;
+  /** メモ欄の大きさ（枠線と内側の余白を含む。メモ欄なしなら 0） */
+  notesWidthMm: number;
+  notesHeightMm: number;
 }
 
 function gridFor(opts: HandoutOptions): [number, number] {
@@ -122,7 +128,11 @@ export function computeHandoutLayout(opts: HandoutOptions): HandoutLayout {
   slideWidthMm = Math.floor(slideWidthMm * 10) / 10;
   const slideHeightMm = Math.floor((slideWidthMm / ratio) * 10) / 10;
 
+  const frameBorder = FRAME_BORDER_MM * 2;
+  const hasNotes = opts.notes !== "none";
   return {
+    notesWidthMm: !hasNotes ? 0 : notesBeside ? cellW - slideWidthMm - frameBorder - NOTES_GAP_MM : cellW,
+    notesHeightMm: !hasNotes ? 0 : notesBeside ? cellH : cellH - slideHeightMm - frameBorder - NOTES_GAP_MM,
     pageWidthMm,
     pageHeightMm,
     marginMm: PAGE_MARGIN_MM,
@@ -142,6 +152,33 @@ export interface HandoutSlide {
   html: string;
   /** スピーカーノート（無ければ空） */
   note: string;
+  /** ノートの文字の大きさ（pt）。省略時は page-handout.css の既定 */
+  noteFontPt?: number;
+}
+
+export const NOTE_FONT_PT = 8.5;
+export const NOTE_MIN_FONT_PT = 5.5;
+
+/**
+ * ノートが枠に収まる文字の大きさを決める。最小の大きさでも入らなければ、末尾を「…」で省く。
+ * `fits` は、その大きさの文章が枠に収まるかを実際に測る関数。
+ */
+export function fitNote(
+  note: string,
+  fits: (text: string, fontPt: number) => boolean
+): { text: string; fontPt: number; truncated: boolean } {
+  for (let fontPt = NOTE_FONT_PT; fontPt >= NOTE_MIN_FONT_PT; fontPt -= 0.5) {
+    if (fits(note, fontPt)) return { text: note, fontPt, truncated: false };
+  }
+  const chars = Array.from(note);
+  let low = 0;
+  let high = chars.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(`${chars.slice(0, mid).join("")}…`, NOTE_MIN_FONT_PT)) low = mid;
+    else high = mid - 1;
+  }
+  return { text: `${chars.slice(0, low).join("").trimEnd()}…`, fontPt: NOTE_MIN_FONT_PT, truncated: true };
 }
 
 function escapeHtml(s: string): string {
@@ -171,7 +208,7 @@ export function buildHandoutBody(slides: HandoutSlide[], opts: HandoutOptions, t
       if (opts.notes === "lines") {
         notes = `<div class="handout-notes is-lines" aria-label="メモ欄"></div>`;
       } else if (opts.notes === "speaker") {
-        notes = `<div class="handout-notes is-speaker">${escapeHtml(slide.note)}</div>`;
+        notes = `<div class="handout-notes is-speaker"${slide.noteFontPt ? ` style="font-size:${slide.noteFontPt}pt"` : ""}>${escapeHtml(slide.note)}</div>`;
       }
       const placement = opts.notes === "none" ? "" : layout.notesBeside ? " is-beside" : " is-below";
       return `<div class="handout-item${placement}">${frame}${notes}</div>`;
