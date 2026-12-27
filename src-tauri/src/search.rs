@@ -112,12 +112,28 @@ fn is_markdown(path: &Path) -> bool {
 /// フォルダ内の Markdown ファイルをファイル一覧と同じ順で返す（`recursive` ならサブフォルダも。隠しフォルダ等は除外）
 pub fn list_markdown_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    collect_markdown_files(dir, if recursive { 0 } else { MAX_DEPTH }, &mut out);
+    let mut ancestors = Vec::new();
+    collect_markdown_files(
+        dir,
+        if recursive { 0 } else { MAX_DEPTH },
+        &mut ancestors,
+        &mut out,
+    );
     out
 }
 
-fn collect_markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+/// `ancestors` は現在位置までのフォルダの実体。シンボリックリンクで親へ戻る循環を防ぐ
+fn collect_markdown_files(
+    dir: &Path,
+    depth: usize,
+    ancestors: &mut Vec<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
     if depth > MAX_DEPTH {
+        return;
+    }
+    let real = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if ancestors.contains(&real) {
         return;
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
@@ -131,13 +147,10 @@ fn collect_markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "dist") {
             continue;
         }
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
         let path = entry.path();
-        if file_type.is_dir() {
+        if path.is_dir() {
             subdirs.push(path);
-        } else if file_type.is_file() && is_markdown(&path) {
+        } else if path.is_file() && is_markdown(&path) {
             out.push(path);
         }
     }
@@ -145,9 +158,11 @@ fn collect_markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth >= MAX_DEPTH {
         return;
     }
+    ancestors.push(real);
     for sub in subdirs {
-        collect_markdown_files(&sub, depth + 1, out);
+        collect_markdown_files(&sub, depth + 1, ancestors, out);
     }
+    ancestors.pop();
 }
 
 pub fn search_workspace(
@@ -168,8 +183,7 @@ pub fn search_workspace(
     }
     let matcher = build_matcher(query, case_sensitive, use_regex)?;
 
-    let mut paths = Vec::new();
-    collect_markdown_files(root, 0, &mut paths);
+    let paths = list_markdown_files(root, true);
 
     let mut files = Vec::new();
     let mut total_hits = 0;
@@ -185,7 +199,7 @@ pub fn search_workspace(
         {
             continue;
         }
-        let Ok(content) = fs::read_to_string(&path) else {
+        let Ok(content) = crate::fs_ops::read_file_utf8(&path) else {
             continue;
         };
         let remaining = MAX_TOTAL_HITS - total_hits;
@@ -220,6 +234,19 @@ pub fn search_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn follows_symlinks_without_looping() {
+        let dir = std::env::temp_dir().join(format!("lectern_links_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.md"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("a.md"), dir.join("link.md")).unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("sub").join("loop")).unwrap();
+        assert_eq!(list_markdown_files(&dir, true).len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn finds_hits_with_utf16_columns_and_previews() {

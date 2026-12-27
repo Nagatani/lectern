@@ -137,7 +137,24 @@ fn collect_entries(current: &Path, out: &mut Vec<FileEntry>) -> Result<(), Strin
     Ok(())
 }
 
+/// ファイルの先頭に BOM（U+FEFF）が付いているか
+pub fn has_utf8_bom(file_path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0_u8; 3];
+    fs::File::open(file_path).is_ok_and(|mut f| f.read_exact(&mut head).is_ok())
+        && head == [0xEF, 0xBB, 0xBF]
+}
+
+/// UTF-8 のテキストを読む。先頭の BOM は本文に含めない
 pub fn read_file_utf8(file_path: &Path) -> Result<String, String> {
+    let text = read_file_utf8_raw(file_path)?;
+    Ok(match text.strip_prefix('\u{FEFF}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
+}
+
+fn read_file_utf8_raw(file_path: &Path) -> Result<String, String> {
     fs::read_to_string(file_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::InvalidData {
             return "文字コードが UTF-8 ではないため開けません（Shift_JIS などの可能性があります）。ほかのエディタで UTF-8 に変換して保存し直してください".to_string();
@@ -154,6 +171,10 @@ static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 保存時の競合（外部での変更）を示すエラーメッセージの接頭辞。フロントエンドはこれで判定する
 pub const SAVE_CONFLICT_PREFIX: &str = "LECTERN_SAVE_CONFLICT:";
+/// 開いていたファイルが削除・移動されていることを示すエラーメッセージの接頭辞
+pub const SAVE_MISSING_PREFIX: &str = "LECTERN_SAVE_MISSING:";
+/// 読み取り専用のファイルであることを示すエラーメッセージの接頭辞
+pub const SAVE_READONLY_PREFIX: &str = "LECTERN_SAVE_READONLY:";
 
 /// ファイルの最終更新時刻（UNIX エポックからのミリ秒）。取得できなければ `None`
 pub fn file_mtime_ms(file_path: &Path) -> Option<u64> {
@@ -165,7 +186,8 @@ pub fn file_mtime_ms(file_path: &Path) -> Option<u64> {
 /// UTF-8 テキストを原子的に書き込む。
 /// 同じディレクトリの一時ファイルに書き出してから `rename` で置き換えるため、
 /// 書き込み途中でクラッシュ・電源断が起きても元のファイルが中途半端な内容で壊れない。
-/// 既存ファイルのパーミッションを引き継ぎ、シンボリックリンクはリンク先を更新する。
+/// 既存ファイルのパーミッションと拡張属性（macOS の Finder タグなど）を引き継ぎ、
+/// シンボリックリンクはリンク先を更新する。ハードリンクされたファイルは、リンクが切れないよう直接書き込む。
 pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
     let target = match fs::symlink_metadata(file_path) {
         Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(file_path).map_err(|e| {
@@ -177,6 +199,17 @@ pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
         })?,
         _ => file_path.to_path_buf(),
     };
+
+    let save_error = |e: std::io::Error| {
+        format!(
+            "ファイルの保存に失敗しました ({}): {}",
+            file_path.display(),
+            e
+        )
+    };
+    if is_hard_linked(&target) {
+        return fs::write(&target, content).map_err(save_error);
+    }
 
     let parent = target
         .parent()
@@ -204,6 +237,7 @@ pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
         if let Ok(existing) = fs::metadata(&target) {
+            copy_extended_attributes(&target, &temp_path);
             fs::set_permissions(&temp_path, existing.permissions())?;
         }
         fs::rename(&temp_path, &target)
@@ -211,24 +245,75 @@ pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
 
     write_result.map_err(|e| {
         let _ = fs::remove_file(&temp_path);
-        format!(
-            "ファイルの保存に失敗しました ({}): {}",
-            file_path.display(),
-            e
-        )
+        save_error(e)
     })
 }
 
+#[cfg(unix)]
+fn is_hard_linked(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.nlink() > 1)
+}
+
+#[cfg(not(unix))]
+fn is_hard_linked(_path: &Path) -> bool {
+    false
+}
+
+/// Finder のタグなどの拡張属性と ACL を引き継ぐ。失敗しても保存は続ける
+#[cfg(target_os = "macos")]
+fn copy_extended_attributes(from: &Path, to: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let (Ok(from), Ok(to)) = (
+        CString::new(from.as_os_str().as_bytes()),
+        CString::new(to.as_os_str().as_bytes()),
+    ) else {
+        return;
+    };
+    // SAFETY: どちらも NUL 終端の有効なパスで、呼び出しの間は生存している。state は省略可能（NULL）
+    unsafe {
+        libc::copyfile(
+            from.as_ptr(),
+            to.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_XATTR | libc::COPYFILE_ACL,
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn copy_extended_attributes(_from: &Path, _to: &Path) {}
+
 /// Markdown を保存する。`expected_mtime_ms` が指定され、ディスク上の更新時刻がそれと異なる場合は
 /// 他のアプリで変更されたとみなし、上書きせずに `SAVE_CONFLICT_PREFIX` 付きのエラーを返す。
-/// 成功時は保存後の更新時刻を返す。
+/// ファイルがなくなっている場合・読み取り専用の場合も、同様に専用のエラーを返す。
+/// `accepted` に含まれる接頭辞の確認は済んでいるものとして書き込む。成功時は保存後の更新時刻を返す。
 pub fn save_markdown_checked(
     file_path: &Path,
     content: &str,
     expected_mtime_ms: Option<u64>,
+    accepted: &[&str],
 ) -> Result<Option<u64>, String> {
+    let asks = |prefix: &str| !accepted.contains(&prefix);
+    if expected_mtime_ms.is_some() && asks(SAVE_MISSING_PREFIX) && !file_path.exists() {
+        return Err(format!(
+            "{} {} が見つかりません",
+            SAVE_MISSING_PREFIX,
+            file_path.display()
+        ));
+    }
+    if asks(SAVE_READONLY_PREFIX)
+        && fs::metadata(file_path).is_ok_and(|m| m.permissions().readonly())
+    {
+        return Err(format!(
+            "{} {} は読み取り専用です",
+            SAVE_READONLY_PREFIX,
+            file_path.display()
+        ));
+    }
     if let (Some(expected), Some(actual)) = (expected_mtime_ms, file_mtime_ms(file_path)) {
-        if expected != actual {
+        if expected != actual && asks(SAVE_CONFLICT_PREFIX) {
             return Err(format!(
                 "{} {} は開いた後に他のアプリで変更されています",
                 SAVE_CONFLICT_PREFIX,
@@ -258,7 +343,7 @@ pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<Pat
         return Err("ファイル名が空です".to_string());
     }
 
-    let final_name = if clean_name.ends_with(".md") || clean_name.ends_with(".markdown") {
+    let final_name = if is_openable_markdown(Path::new(clean_name)) {
         clean_name.to_string()
     } else {
         format!("{}.md", clean_name)
@@ -278,13 +363,6 @@ pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<Pat
 
     write_file_utf8(&target_path, &initial_template)?;
     Ok(target_path)
-}
-
-pub fn remove_markdown_file(file_path: &Path) -> Result<(), String> {
-    if !file_path.exists() {
-        return Err("削除対象のファイルが見つかりません".to_string());
-    }
-    fs::remove_file(file_path).map_err(|e| format!("ファイルの削除に失敗しました: {}", e))
 }
 
 fn validate_entry_name(raw_name: &str) -> Result<String, String> {
@@ -379,13 +457,27 @@ pub fn rename_entry(old_path: &Path, new_name: &str) -> Result<PathBuf, String> 
     Ok(new_path)
 }
 
-/// ファイルまたはフォルダ（空・非空どちらも）を安全に削除する
-pub fn delete_entry(target_path: &Path) -> Result<(), String> {
+/// ファイルまたはフォルダを OS のゴミ箱へ移す
+pub fn trash_entry(target_path: &Path) -> Result<(), String> {
+    check_deletable(target_path)?;
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::new();
+    // 既定の方法は Finder を操作する許可を求めるダイアログが出るため、OS の API を直接使う
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete(target_path)
+        .map_err(|e| format!("ゴミ箱へ移動できませんでした: {}", e))
+}
+
+fn check_deletable(target_path: &Path) -> Result<fs::Metadata, String> {
     if target_path.as_os_str().is_empty() || target_path.parent().is_none() {
         return Err("ルートディレクトリは削除できません".to_string());
     }
 
-    let meta = fs::symlink_metadata(target_path).map_err(|e| {
+    fs::symlink_metadata(target_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("削除対象が見つかりません: {}", target_path.display())
         } else {
@@ -395,9 +487,12 @@ pub fn delete_entry(target_path: &Path) -> Result<(), String> {
                 e
             )
         }
-    })?;
+    })
+}
 
-    if meta.is_dir() {
+/// ファイルまたはフォルダ（空・非空どちらも）を完全に削除する（ゴミ箱を使えない場所向け）
+pub fn delete_entry(target_path: &Path) -> Result<(), String> {
+    if check_deletable(target_path)?.is_dir() {
         fs::remove_dir_all(target_path).map_err(|e| {
             format!(
                 "フォルダの削除に失敗しました ({}): {}",
@@ -549,18 +644,22 @@ mod tests {
         let opened_mtime = file_mtime_ms(&target).unwrap();
 
         // Matching mtime saves and returns the new mtime
-        let new_mtime = save_markdown_checked(&target, "edit 1", Some(opened_mtime)).unwrap();
+        let new_mtime = save_markdown_checked(&target, "edit 1", Some(opened_mtime), &[]).unwrap();
         assert!(new_mtime.is_some());
 
         // Stale mtime (file changed elsewhere) is rejected without writing
-        let err =
-            save_markdown_checked(&target, "edit 2", Some(opened_mtime.saturating_sub(5_000)))
-                .unwrap_err();
+        let err = save_markdown_checked(
+            &target,
+            "edit 2",
+            Some(opened_mtime.saturating_sub(5_000)),
+            &[],
+        )
+        .unwrap_err();
         assert!(err.starts_with(SAVE_CONFLICT_PREFIX), "{}", err);
         assert_eq!(fs::read_to_string(&target).unwrap(), "edit 1");
 
         // No expectation (forced overwrite) always writes
-        save_markdown_checked(&target, "forced", None).unwrap();
+        save_markdown_checked(&target, "forced", None, &[]).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "forced");
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -678,6 +777,46 @@ mod tests {
         // Missing source rejected
         assert!(rename_entry(&tmp.join("nope.md"), "other.md").is_err());
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn save_reports_missing_and_read_only_files_until_forced() {
+        let tmp = make_temp_dir("save_guards");
+        let target = tmp.join("a.md");
+        fs::write(&target, "\u{FEFF}original").unwrap();
+        assert!(has_utf8_bom(&target));
+        assert_eq!(read_file_utf8(&target).unwrap(), "original");
+        let opened = file_mtime_ms(&target);
+
+        let mut perms = fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&target, perms).unwrap();
+        let err = save_markdown_checked(&target, "x", opened, &[]).unwrap_err();
+        assert!(err.starts_with(SAVE_READONLY_PREFIX));
+        #[cfg(unix)]
+        {
+            save_markdown_checked(&target, "forced", opened, &[SAVE_READONLY_PREFIX]).unwrap();
+            assert_eq!(fs::read_to_string(&target).unwrap(), "forced");
+            fs::remove_file(&target).unwrap();
+            let err = save_markdown_checked(&target, "x", opened, &[]).unwrap_err();
+            assert!(err.starts_with(SAVE_MISSING_PREFIX));
+            assert!(!target.exists());
+
+            fs::write(&target, "one").unwrap();
+            let linked = tmp.join("linked.md");
+            fs::hard_link(&target, &linked).unwrap();
+            write_file_utf8(&target, "two").unwrap();
+            assert_eq!(fs::read_to_string(&linked).unwrap(), "two");
+            let _ = fs::remove_dir_all(&tmp);
+        }
+    }
+
+    #[test]
+    fn new_file_keeps_an_upper_case_extension() {
+        let tmp = make_temp_dir("upper_ext");
+        let created = create_new_markdown(&tmp, "NOTE.MD").unwrap();
+        assert_eq!(created.file_name().unwrap(), "NOTE.MD");
         let _ = fs::remove_dir_all(&tmp);
     }
 

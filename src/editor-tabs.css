@@ -195,6 +195,10 @@
   opacity: 1;
 }
 
+.editor-tab-item.is-missing .editor-tab-label {
+  text-decoration: line-through;
+}
+
 /* Drag & Drop feedback */
 .editor-tab-item.is-dragging {
   opacity: 0.45;

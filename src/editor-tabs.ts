@@ -40,6 +40,8 @@ export interface EditorTabDocument {
   previewScrollTop: number;
   /** Undo history, created when the tab is first shown. */
   history?: EditHistory;
+  /** The file was deleted, moved or renamed by another application. */
+  isMissing?: boolean;
 }
 
 export interface EditorTabSnapshot {
@@ -111,6 +113,8 @@ export interface EditorTabBarController {
   updateActiveSnapshot: (snapshot: Partial<EditorTabSnapshot>) => void;
   /** Mark a tab (default: active tab) dirty or clean. */
   setTabDirty: (dirty: boolean, tabId?: string) => void;
+  /** Mark whether the tab's file still exists on disk. */
+  setTabMissing: (missing: boolean, tabId: string) => void;
   /** Update tab paths when a file or directory is renamed in the explorer. */
   handleEntryRenamed: (oldPath: string, newPath: string, isDir: boolean) => EditorTabDocument | null;
   /** Remove tabs matching a deleted file or directory. */
@@ -550,6 +554,21 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
   };
 
   const render = (): void => {
+    // 要素を作り直すので、フォーカスがタブにあったときは同じタブへ戻す
+    const focused = document.activeElement;
+    const focusedItem =
+      focused && tablistEl.contains(focused) ? focused.closest<HTMLElement>("[data-tab-id]") : null;
+    const focusedTabId = focusedItem ? findTab(focusedItem.dataset.tabId ?? "")?.id : undefined;
+    renderTabs();
+    if (!focusedItem) return;
+    const target =
+      Array.from(tablistEl.querySelectorAll<HTMLElement>("[data-tab-id]")).find(
+        (el) => el.dataset.tabId === focusedTabId
+      ) ?? tablistEl.querySelector<HTMLElement>(".editor-tab-item.is-active");
+    target?.querySelector<HTMLElement>('[role="tab"]')?.focus({ preventScroll: true });
+  };
+
+  const renderTabs = (): void => {
     tablistEl.innerHTML = "";
     const hints = computeTabDisambiguations(state.tabs);
 
@@ -568,6 +587,7 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       tabItem.className = "editor-tab-item";
       if (isActive) tabItem.classList.add("is-active");
       if (tab.isDirty) tabItem.classList.add("is-dirty");
+      if (tab.isMissing) tabItem.classList.add("is-missing");
       tabItem.dataset.tabId = tab.id;
       tabItem.draggable = true;
 
@@ -579,7 +599,10 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       tabBtn.setAttribute("aria-selected", String(isActive));
       tabBtn.tabIndex = isActive ? 0 : -1;
       const location = tab.filePath || "まだ保存していない文書";
-      tabBtn.title = tab.isDirty ? `${location} (未保存の変更あり)` : location;
+      if (tab.isMissing) tabBtn.setAttribute("aria-label", `${tab.fileName}（ファイルが見つかりません）`);
+      tabBtn.title = tab.isMissing
+        ? `${location} (ファイルが見つかりません)`
+        : tab.isDirty ? `${location} (未保存の変更あり)` : location;
 
       const iconSpan = document.createElement("span");
       iconSpan.className = "editor-tab-icon";
@@ -747,6 +770,7 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       target.id = newId;
       target.filePath = filePath;
       target.fileName = fileName;
+      target.isMissing = false;
       if (oldId !== newId) renamedIds.set(oldId, newId);
       if (state.activeTabId === oldId) state = { ...state, activeTabId: newId };
       render();
@@ -859,6 +883,13 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       target.isDirty = dirty;
       render();
       notifyChange();
+    },
+
+    setTabMissing(missing, tabId) {
+      const target = findTab(tabId);
+      if (!target || Boolean(target.isMissing) === missing) return;
+      target.isMissing = missing;
+      render();
     },
 
     handleEntryRenamed(oldPath, newPath, isDir) {

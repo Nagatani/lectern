@@ -56,6 +56,10 @@ export interface FileExplorerDeps {
   copyToClipboard?: (text: string) => Promise<void>;
 }
 
+/** 絞り込みで中身を調べるフォルダの深さと数の上限（リンクの循環や巨大なフォルダへの備え） */
+const FILTER_MAX_DEPTH = 8;
+const FILTER_MAX_FOLDERS = 2000;
+
 export interface FileExplorerController {
   /** Load a workspace root directory and render the tree */
   loadRoot(
@@ -141,6 +145,16 @@ function validateInlineName(raw: string): string | null {
     return "名前にパス区切り文字 (/ や \\) は使用できません";
   }
   return null;
+}
+
+/** 作成や名前変更をしても一覧に表示されない名前か（fs_ops.rs の collect_entries と同じ条件） */
+export function isHiddenFromTree(name: string): boolean {
+  return name.startsWith(".") || ["node_modules", "target", "dist"].includes(name);
+}
+
+/** 日本語入力の変換を確定する Enter などを、操作として扱わないための判定 */
+function isImeKey(ev: KeyboardEvent): boolean {
+  return ev.isComposing || ev.keyCode === 229;
 }
 
 function getFileBadgeText(entry: ExplorerFileEntry): string {
@@ -299,9 +313,52 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       filterClearBtn.hidden = filterQuery.length === 0;
     }
     renderTree();
+    scheduleFilterLoad();
   };
 
+  /** 絞り込み中に、まだ開いていないフォルダの中身も読み込む */
+  let filterLoadTimer: ReturnType<typeof setTimeout> | null = null;
+  let filterLoading = false;
+  let filterLoadGeneration = 0;
+
+  function scheduleFilterLoad(): void {
+    filterLoadGeneration += 1;
+    filterLoading = false;
+    if (filterLoadTimer) clearTimeout(filterLoadTimer);
+    filterLoadTimer = null;
+    if (!filterQuery.trim()) return;
+    filterLoadTimer = setTimeout(() => void loadFoldersForFilter(), 150);
+  }
+
+  async function loadFoldersForFilter(): Promise<void> {
+    const generation = ++filterLoadGeneration;
+    const isCurrent = () => generation === filterLoadGeneration && filterQuery.trim() !== "";
+    let level = [currentRootPath];
+    let loaded = 0;
+    for (let depth = 0; depth <= FILTER_MAX_DEPTH && level.length > 0; depth++) {
+      const missing = level.filter((dir) => !dirChildrenCache.has(dir));
+      if (missing.length > 0 && !filterLoading) {
+        filterLoading = true;
+        renderTree();
+      }
+      for (let i = 0; i < missing.length && loaded < FILTER_MAX_FOLDERS; i += 16) {
+        const chunk = missing.slice(i, i + 16);
+        loaded += chunk.length;
+        // 読めないフォルダは飛ばす
+        await Promise.all(chunk.map((dir) => fetchDir(dir).catch(() => {})));
+        if (!isCurrent()) return;
+      }
+      level = level.flatMap((dir) =>
+        (dirChildrenCache.get(dir) ?? []).filter((e) => e.is_dir).map((e) => e.path)
+      );
+    }
+    if (!filterLoading) return;
+    filterLoading = false;
+    renderTree();
+  }
+
   const onFilterKeyDown = (ev: KeyboardEvent) => {
+    if (isImeKey(ev)) return;
     if (ev.key === "Escape") {
       if (filterQuery) {
         ev.preventDefault();
@@ -619,7 +676,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       },
       {
         type: "item",
-        label: "削除",
+        label: "ゴミ箱へ移動",
         danger: true,
         action: () => deleteSelected(entry.path),
       },
@@ -793,6 +850,8 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
     let finished = false;
     let submitting = false;
+    /** 一覧に出ない名前だと知らせた名前。もう一度確定したら、そのまま進める */
+    let hiddenNameWarned = "";
 
     const showError = (msg: string) => {
       input.classList.add("has-error");
@@ -800,12 +859,12 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       errorEl.hidden = false;
     };
 
-    const cancel = () => {
+    const cancel = (refocusTree = true) => {
       if (finished) return;
       finished = true;
       inlineCreate = null;
       renderTree();
-      treeEl.focus();
+      if (refocusTree) treeEl.focus();
     };
 
     const commit = async () => {
@@ -818,6 +877,12 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       const validationErr = validateInlineName(raw);
       if (validationErr) {
         showError(validationErr);
+        input.focus();
+        return;
+      }
+      if (isHiddenFromTree(kind === "folder" || isMarkdownPath(raw) ? raw : `${raw}.md`) && hiddenNameWarned !== raw) {
+        hiddenNameWarned = raw;
+        showError("この名前は一覧に表示されません。もう一度 Enter を押すと作成します");
         input.focus();
         return;
       }
@@ -857,6 +922,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
     input.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
+      if (isImeKey(ev)) return;
       if (ev.key === "Enter") {
         ev.preventDefault();
         void commit();
@@ -869,14 +935,15 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     input.addEventListener("input", () => {
       input.classList.remove("has-error");
       errorEl.hidden = true;
+      hiddenNameWarned = "";
     });
 
     input.addEventListener("blur", () => {
       if (finished || submitting) return;
-      if (input.value.trim()) {
+      if (input.value.trim() && !hiddenNameWarned) {
         void commit();
       } else {
-        cancel();
+        cancel(false);
       }
     });
 
@@ -914,6 +981,8 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
     let finished = false;
     let submitting = false;
+    /** 一覧に出ない名前だと知らせた名前。もう一度確定したら、そのまま進める */
+    let hiddenNameWarned = "";
 
     const showError = (msg: string) => {
       input.classList.add("has-error");
@@ -921,12 +990,12 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       errorEl.hidden = false;
     };
 
-    const cancel = () => {
+    const cancel = (refocusTree = true) => {
       if (finished) return;
       finished = true;
       inlineRenamePath = null;
       renderTree();
-      treeEl.focus();
+      if (refocusTree) treeEl.focus();
     };
 
     const commit = async () => {
@@ -939,6 +1008,12 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       const validationErr = validateInlineName(nextName);
       if (validationErr) {
         showError(validationErr);
+        input.focus();
+        return;
+      }
+      if (isHiddenFromTree(nextName) && hiddenNameWarned !== nextName) {
+        hiddenNameWarned = nextName;
+        showError("この名前は一覧に表示されません。もう一度 Enter を押すと変更します");
         input.focus();
         return;
       }
@@ -989,11 +1064,18 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
         const parentDir = dirnamePath(entry.path);
         dirChildrenCache.delete(parentDir);
         await fetchDir(parentDir, true);
-        if (entry.is_dir && expandedDirs.has(newPath)) {
-          await fetchDir(newPath, true);
+        if (entry.is_dir) {
+          // 開いていた下位のフォルダも、新しいパスで読み直す
+          const newNorm = normalizeSlash(newPath);
+          for (const dir of [...expandedDirs]) {
+            const dNorm = normalizeSlash(dir);
+            if (dNorm !== newNorm && !dNorm.startsWith(`${newNorm}/`)) continue;
+            await fetchDir(dir, true).catch(() => expandedDirs.delete(dir));
+          }
         }
         rebuildEntryIndex();
         renderTree();
+        scheduleFilterLoad();
         scrollPathIntoView(newPath);
       } catch (err) {
         submitting = false;
@@ -1007,6 +1089,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     input.addEventListener("dblclick", (ev) => ev.stopPropagation());
     input.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
+      if (isImeKey(ev)) return;
       if (ev.key === "Enter") {
         ev.preventDefault();
         void commit();
@@ -1019,15 +1102,16 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     input.addEventListener("input", () => {
       input.classList.remove("has-error");
       errorEl.hidden = true;
+      hiddenNameWarned = "";
     });
 
     input.addEventListener("blur", () => {
       if (finished || submitting) return;
       const trimmed = input.value.trim();
-      if (trimmed && trimmed !== entry.name) {
+      if (trimmed && trimmed !== entry.name && !hiddenNameWarned) {
         void commit();
       } else {
-        cancel();
+        cancel(false);
       }
     });
 
@@ -1112,7 +1196,11 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       const emptyLi = document.createElement("li");
       emptyLi.className = "fe-empty";
       emptyLi.style.setProperty("--tree-depth", String(depth));
-      emptyLi.textContent = queryTrimmed ? "一致するファイルがありません" : "(空のフォルダ)";
+      emptyLi.textContent = !queryTrimmed
+        ? "(空のフォルダ)"
+        : filterLoading
+          ? "検索中..."
+          : "一致するファイルがありません";
       container.appendChild(emptyLi);
       return;
     }
@@ -1275,8 +1363,8 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
           const btnDel = document.createElement("button");
           btnDel.type = "button";
           btnDel.className = "fe-row-btn btn-danger-hover";
-          btnDel.title = "削除";
-          btnDel.setAttribute("aria-label", `${entry.name} を削除`);
+          btnDel.title = "ゴミ箱へ移動";
+          btnDel.setAttribute("aria-label", `${entry.name} をゴミ箱へ移動`);
           btnDel.innerHTML = SVG_TRASH;
           btnDel.addEventListener("click", (ev) => {
             ev.stopPropagation();
@@ -1403,6 +1491,9 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       return;
     }
 
+    // 行の中のボタンにフォーカスがあるときは、そのボタンの動作に任せる
+    if (ev.key === "Enter" && target?.closest("button")) return;
+
     if (ev.key === "Enter" && selectedPath) {
       const entry = entryByPath.get(selectedPath);
       if (!entry) return;
@@ -1489,6 +1580,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
     rebuildEntryIndex();
     renderTree();
+    scheduleFilterLoad();
     return rootEntries;
   }
 
@@ -1624,6 +1716,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       filterClearBtn.hidden = query.length === 0;
     }
     renderTree();
+    scheduleFilterLoad();
   }
 
   function focusFilter(): void {

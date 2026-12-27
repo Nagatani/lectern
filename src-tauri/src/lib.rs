@@ -14,7 +14,7 @@ use converter::{
 };
 use fs_ops::{
     create_directory, create_new_markdown, delete_entry, list_markdown_workspace, read_file_utf8,
-    remove_markdown_file, rename_entry, resolve_default_workspace, write_file_utf8, FileEntry,
+    rename_entry, resolve_default_workspace, trash_entry, write_file_utf8, FileEntry,
 };
 use pdf::render_html_to_pdf;
 use serde::{Deserialize, Serialize};
@@ -351,6 +351,8 @@ fn list_workspace_files(workspace_path: String) -> Result<Vec<FileEntry>, String
 pub struct FileWithMeta {
     pub content: String,
     pub mtime_ms: Option<u64>,
+    /// 元のファイルに BOM が付いていたか（`content` には含めない。保存時に元へ戻すため）
+    pub has_bom: bool,
 }
 
 #[tauri::command]
@@ -365,6 +367,7 @@ fn read_markdown_file_with_meta(file_path: String) -> Result<FileWithMeta, Strin
     let content = read_file_utf8(path)?;
     Ok(FileWithMeta {
         content,
+        has_bom: fs_ops::has_utf8_bom(path),
         mtime_ms: fs_ops::file_mtime_ms(path),
     })
 }
@@ -380,8 +383,16 @@ fn save_markdown_file(
     file_path: String,
     content: String,
     expected_mtime_ms: Option<u64>,
+    accepted: Option<Vec<String>>,
 ) -> Result<Option<u64>, String> {
-    fs_ops::save_markdown_checked(Path::new(&file_path), &content, expected_mtime_ms)
+    let accepted = accepted.unwrap_or_default();
+    let accepted: Vec<&str> = accepted.iter().map(String::as_str).collect();
+    fs_ops::save_markdown_checked(
+        Path::new(&file_path),
+        &content,
+        expected_mtime_ms,
+        &accepted,
+    )
 }
 
 #[tauri::command]
@@ -485,11 +496,6 @@ fn list_unsaved_backups(app: AppHandle) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-fn delete_markdown_file(file_path: String) -> Result<(), String> {
-    remove_markdown_file(Path::new(&file_path))
-}
-
-#[tauri::command]
 fn create_folder(parent_dir: String, name: String) -> Result<String, String> {
     let created = create_directory(Path::new(&parent_dir), &name)?;
     Ok(created.to_string_lossy().to_string())
@@ -502,8 +508,13 @@ fn rename_workspace_entry(old_path: String, new_name: String) -> Result<String, 
 }
 
 #[tauri::command]
-fn delete_workspace_entry(target_path: String) -> Result<(), String> {
-    delete_entry(Path::new(&target_path))
+fn delete_workspace_entry(target_path: String, permanent: bool) -> Result<(), String> {
+    let target = Path::new(&target_path);
+    if permanent {
+        delete_entry(target)
+    } else {
+        trash_entry(target)
+    }
 }
 
 #[tauri::command]
@@ -1577,7 +1588,6 @@ pub fn run() {
             get_file_mtime,
             save_markdown_file,
             create_markdown_file,
-            delete_markdown_file,
             create_folder,
             rename_workspace_entry,
             delete_workspace_entry,

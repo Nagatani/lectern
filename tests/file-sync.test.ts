@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { FileMtimeTracker, isSaveConflictError } from "../src/file-sync.ts";
+import { decodeText, encodeText, FileMtimeTracker, saveObstacle } from "../src/file-sync.ts";
 
 describe("file-sync: FileMtimeTracker", () => {
   it("records, normalizes separators and forgets", () => {
@@ -39,8 +39,29 @@ describe("file-sync: FileMtimeTracker", () => {
     assert.equal(t.get("/ws/renamed.md"), 3);
   });
 
-  it("recognizes conflict errors from the backend", () => {
-    assert.equal(isSaveConflictError("LECTERN_SAVE_CONFLICT: /ws/a.md changed"), true);
-    assert.equal(isSaveConflictError(new Error("disk full")), false);
+  it("recognizes why the backend refused to save", () => {
+    assert.equal(saveObstacle("LECTERN_SAVE_CONFLICT: /ws/a.md changed"), "conflict");
+    assert.equal(saveObstacle("LECTERN_SAVE_MISSING: /ws/a.md"), "missing");
+    assert.equal(saveObstacle("LECTERN_SAVE_READONLY: /ws/a.md"), "readonly");
+    assert.equal(saveObstacle(new Error("disk full")), null);
+  });
+
+  it("restores the BOM and line endings a file was opened with", () => {
+    for (const [raw, bom] of [["a\r\nb\r\n", true], ["a\nb\n", false], ["", false]] as const) {
+      const { content, format } = decodeText(raw, bom);
+      assert.equal(content.includes("\r"), false);
+      assert.equal(encodeText(content, format), (bom ? "\uFEFF" : "") + raw);
+    }
+    assert.equal(decodeText("a\r\nb\nc\n", false).format.crlf, false);
+    assert.equal(encodeText("a\nb", undefined), "a\nb");
+  });
+
+  it("keeps the text format through renames", () => {
+    const t = new FileMtimeTracker();
+    t.setFormat("/ws/d/a.md", { crlf: true, bom: false });
+    t.rename("/ws/d", "/ws/e", true);
+    assert.equal(t.getFormat("/ws/e/a.md")?.crlf, true);
+    t.forget("/ws/e", true);
+    assert.equal(t.getFormat("/ws/e/a.md"), undefined);
   });
 });
