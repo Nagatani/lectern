@@ -141,9 +141,15 @@
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
           }
-          body.mode-slide .lecture-render-root {
-            padding: 0;
-            gap: 0;
+          /* テーマが付けた枠線や余白でスライドがずれると、次のページへはみ出す */
+          body.mode-slide .lecture-render-root.lecture-render-root.lecture-render-root {
+            display: block;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+          }
+          body.mode-slide .lecture-render-root .lecture-slide.lecture-slide.lecture-slide {
+            margin: 0 !important;
           }
           .lecture-slide {
             width: 1120px;
