@@ -11,7 +11,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::converter::{escape_html, FenceTracker};
+use crate::block_scan::{inline_code_end, scan_blocks, LineKind};
+use crate::converter::escape_html;
 
 /// 以降のスライドに引き継がれるディレクティブ
 #[derive(Debug, Clone, Default)]
@@ -92,11 +93,12 @@ fn sanitize_classes(value: &str) -> Vec<String> {
 /// 色の値として安全な文字だけからなる場合に返す（`;` や引用符で style 属性を壊されないように）
 fn sanitize_css_value(value: &str) -> Option<String> {
     let v = value.trim();
-    if v.is_empty() || v.len() > 64 {
+    // 画像などの読み込み（`url(...)`）は受け付けない
+    if v.is_empty() || v.len() > 512 || v.to_ascii_lowercase().contains("url(") {
         return None;
     }
     v.chars()
-        .all(|c| c.is_ascii_alphanumeric() || " #(),.%-".contains(c))
+        .all(|c| c.is_ascii_alphanumeric() || " #(),.%-/+*".contains(c))
         .then(|| v.to_string())
 }
 
@@ -228,13 +230,13 @@ pub(crate) fn extract_directives(
     let mut slide = SlideDirectives::default();
     let mut local = LocalOverrides::default();
     let mut kept: Vec<&str> = Vec::new();
-    let mut fence = FenceTracker::default();
+    let kinds = scan_blocks(slide_md).kinds;
     let lines: Vec<&str> = slide_md.lines().collect();
     let mut i = 0;
 
     while i < lines.len() {
         let line = lines[i];
-        if fence.process_line(line) {
+        if kinds[i] != LineKind::Text {
             kept.push(line);
             i += 1;
             continue;
@@ -300,7 +302,10 @@ pub(crate) fn extract_directives(
 // ---------------------------------------------------------------------------
 
 static IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"!\[([^\]\n]*)\]\(\s*(<[^>\n]*>|[^\s)]+)(?:\s+"([^"\n]*)")?\s*\)"#).unwrap()
+    Regex::new(
+        r#"!\[([^\]\n]*)\]\(\s*(<[^>\n]*>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+"([^"\n]*)")?\s*\)"#,
+    )
+    .unwrap()
 });
 
 #[derive(Debug, Clone, PartialEq)]
@@ -494,58 +499,46 @@ fn strip_angle(src: &str) -> &str {
         .unwrap_or(src)
 }
 
-/// インラインコード (`` `...` ``) の外側だけに `f` を適用する
-fn map_outside_inline_code(line: &str, f: &mut dyn FnMut(&str) -> String) -> String {
+/// インラインコードと、1 行に収まった HTML コメントの外側だけに `f` を適用する
+fn map_outside_code_and_comments(line: &str, f: &mut dyn FnMut(&str) -> String) -> String {
     let bytes = line.as_bytes();
     let mut out = String::new();
     let mut seg_start = 0;
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] != b'`' {
+        let skip_to = if bytes[i] == b'`' {
+            inline_code_end(line, i)
+        } else if bytes[i..].starts_with(b"<!--") {
+            line[i..].find("-->").map(|len| i + len + 3)
+        } else {
             i += 1;
             continue;
-        }
-        let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-        let mut j = i + run;
-        let mut close = None;
-        while j < bytes.len() {
-            if bytes[j] == b'`' {
-                let r = bytes[j..].iter().take_while(|&&b| b == b'`').count();
-                if r == run {
-                    close = Some(j + r);
-                    break;
-                }
-                j += r;
-            } else {
-                j += 1;
-            }
-        }
-        match close {
+        };
+        match skip_to {
             Some(end) => {
                 out.push_str(&f(&line[seg_start..i]));
                 out.push_str(&line[i..end]);
                 seg_start = end;
                 i = end;
             }
-            None => i += run,
+            None => i += bytes[i..].iter().take_while(|&&b| b == bytes[i]).count(),
         }
     }
     out.push_str(&f(&line[seg_start..]));
     out
 }
 
-/// コードフェンス外・インラインコード外の各行に `f` を適用する
+/// コード・コメント・数式の外の各行に `f` を適用する
 fn map_markdown_text(md: &str, mut f: impl FnMut(&str) -> String) -> String {
-    let mut fence = FenceTracker::default();
     let mut out = String::with_capacity(md.len());
-    for (idx, line) in md.split('\n').enumerate() {
+    for (idx, (line, kind)) in md.split('\n').zip(scan_blocks(md).kinds).enumerate() {
         if idx > 0 {
             out.push('\n');
         }
-        if fence.process_line(line) {
-            out.push_str(line);
+        if kind == LineKind::Text {
+            out.push_str(&map_outside_code_and_comments(line, &mut f));
         } else {
-            out.push_str(&map_outside_inline_code(line, &mut f));
+            out.push_str(line);
         }
     }
     out
@@ -642,58 +635,56 @@ pub(crate) fn background_section_attrs(bg: &Background) -> (Vec<String>, Option<
     (classes, style)
 }
 
-/// 大きさ・フィルターのキーワード付き画像 (`![w:300 図](a.png)`) を `<img>` に書き換える。
+/// 大きさ・フィルターのキーワード付き画像 (`![w:300 図](a.png)`) の `<img>` タグを作る。
+/// キーワードがなければ `None`（通常の画像として扱う）。
 /// `slide_mode` が false（ドキュメント形式）のときは `bg` 画像も通常の画像に戻す。
-pub(crate) fn rewrite_image_keywords(md: &str, slide_mode: bool) -> String {
-    if !md.contains("![") {
-        return md.to_string();
+pub(crate) fn keyword_image_html(
+    alt: &str,
+    src: &str,
+    title: &str,
+    slide_mode: bool,
+) -> Option<String> {
+    let kw = parse_image_keywords(alt);
+    if if kw.bg {
+        slide_mode
+    } else {
+        !kw.has_inline_keywords()
+    } {
+        return None;
     }
-    map_markdown_text(md, |text| {
-        IMAGE_RE
-            .replace_all(text, |caps: &regex::Captures| {
-                let kw = parse_image_keywords(&caps[1]);
-                if kw.bg && slide_mode {
-                    return caps[0].to_string();
-                }
-                if !kw.bg && !kw.has_inline_keywords() {
-                    return caps[0].to_string();
-                }
-                let src = strip_angle(&caps[2]);
-                let title = caps
-                    .get(3)
-                    .map(|t| format!(r#" title="{}""#, escape_html(t.as_str())))
-                    .unwrap_or_default();
-                let mut style = String::new();
-                match (&kw.width, &kw.height) {
-                    (Some(w), Some(h)) => style.push_str(&format!(
-                        "width:{w} !important;height:{h} !important;max-width:100% !important;max-height:none !important;"
-                    )),
-                    (Some(w), None) => style.push_str(&format!(
-                        "width:{w} !important;height:auto !important;max-width:100% !important;max-height:none !important;"
-                    )),
-                    (None, Some(h)) => style.push_str(&format!(
-                        "height:{h} !important;width:auto !important;max-width:100% !important;max-height:none !important;"
-                    )),
-                    (None, None) => {}
-                }
-                if !kw.filters.is_empty() {
-                    style.push_str(&format!("filter:{};", kw.filters.join(" ")));
-                }
-                let style_attr = if style.is_empty() {
-                    String::new()
-                } else {
-                    format!(r#" style="{style}""#)
-                };
-                format!(
-                    r#"<img src="{}" alt="{}"{}{}>"#,
-                    escape_html(src),
-                    escape_html(&kw.alt),
-                    title,
-                    style_attr
-                )
-            })
-            .into_owned()
-    })
+    let title = if title.is_empty() {
+        String::new()
+    } else {
+        format!(r#" title="{}""#, escape_html(title))
+    };
+    let mut style = String::new();
+    match (&kw.width, &kw.height) {
+        (Some(w), Some(h)) => style.push_str(&format!(
+            "width:{w} !important;height:{h} !important;max-width:100% !important;max-height:none !important;"
+        )),
+        (Some(w), None) => style.push_str(&format!(
+            "width:{w} !important;height:auto !important;max-width:100% !important;max-height:none !important;"
+        )),
+        (None, Some(h)) => style.push_str(&format!(
+            "height:{h} !important;width:auto !important;max-width:100% !important;max-height:none !important;"
+        )),
+        (None, None) => {}
+    }
+    if !kw.filters.is_empty() {
+        style.push_str(&format!("filter:{};", kw.filters.join(" ")));
+    }
+    let style_attr = if style.is_empty() {
+        String::new()
+    } else {
+        format!(r#" style="{style}""#)
+    };
+    Some(format!(
+        r#"<img src="{}" alt="{}"{}{}>"#,
+        escape_html(src),
+        escape_html(&kw.alt),
+        title,
+        style_attr
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -717,10 +708,9 @@ fn is_atx_heading(line: &str) -> bool {
 /// `<!-- column -->` でスライドを分ける。区切りが無ければ `None`。
 /// 最初のカラムの先頭行が見出しなら、その 1 行を全幅の見出し（戻り値の 1 つ目）として取り出す。
 pub(crate) fn split_columns(md: &str) -> Option<(String, Vec<String>)> {
-    let mut fence = FenceTracker::default();
     let mut parts: Vec<Vec<&str>> = vec![Vec::new()];
-    for line in md.lines() {
-        if !fence.process_line(line) && is_column_separator(line) {
+    for (line, kind) in md.lines().zip(scan_blocks(md).kinds) {
+        if kind == LineKind::Text && is_column_separator(line) {
             parts.push(Vec::new());
             continue;
         }
@@ -1028,26 +1018,39 @@ mod tests {
 
     #[test]
     fn inline_size_and_filter_keywords() {
-        let out = rewrite_image_keywords("![w:300 構成図](<my img.png> \"t\")", true);
+        let out = keyword_image_html("w:300 構成図", "my img.png", "t", true).unwrap();
         assert_eq!(
             out,
             r#"<img src="my img.png" alt="構成図" title="t" style="width:300px !important;height:auto !important;max-width:100% !important;max-height:none !important;">"#
         );
-        let out = rewrite_image_keywords("![grayscale blur:2px 写真](a.jpg)", true);
+        let out = keyword_image_html("grayscale blur:2px 写真", "a.jpg", "", true).unwrap();
         assert!(out.contains("filter:grayscale(1) blur(2px);"));
         assert!(out.contains(r#"alt="写真""#));
-        // キーワードの無い画像は Markdown のまま
-        assert_eq!(
-            rewrite_image_keywords("![普通の図](a.png)", true),
-            "![普通の図](a.png)"
-        );
+        assert_eq!(keyword_image_html("普通の図", "a.png", "", true), None);
     }
 
     #[test]
     fn document_mode_turns_bg_into_plain_image() {
-        let out = rewrite_image_keywords("![bg left:30% 校舎](a.jpg)", false);
+        let out = keyword_image_html("bg left:30% 校舎", "a.jpg", "", false).unwrap();
         assert_eq!(out, r#"<img src="a.jpg" alt="校舎">"#);
-        assert_eq!(rewrite_image_keywords("![bg](a.jpg)", true), "![bg](a.jpg)");
+        assert_eq!(keyword_image_html("bg", "a.jpg", "", true), None);
+    }
+
+    #[test]
+    fn background_path_may_contain_parentheses() {
+        let (md, bg) = extract_background("![bg](img/x(1).png)\n<!-- ![bg](old.png) -->\n");
+        assert_eq!(md, "<!-- ![bg](old.png) -->\n");
+        assert_eq!(bg.images.len(), 1);
+        assert_eq!(bg.images[0].src, "img/x(1).png");
+    }
+
+    #[test]
+    fn css_values_allow_gradients_but_not_resources() {
+        let gradient = "linear-gradient(90deg, rgba(15,23,42,0.95) 0%, rgba(15,23,42,0.2) 100%)";
+        assert_eq!(sanitize_css_value(gradient).as_deref(), Some(gradient));
+        assert!(sanitize_css_value("rgb(30 41 59 / 50%)").is_some());
+        assert_eq!(sanitize_css_value("url(//example.com/a.png)"), None);
+        assert_eq!(sanitize_css_value("red; color: blue"), None);
     }
 
     #[test]

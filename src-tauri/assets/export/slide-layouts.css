@@ -6,68 +6,88 @@
  * `.lecture-render-root` と属性・クラスを重ねている。
  */
 
+/* テーマが見出しや引用の大きさ・余白を !important で指定していても、レイアウトを優先する */
 /* ---- 中央寄せ系レイアウト（cover / section / center / quote / fact、Marp の lead クラス） ---- */
 .lecture-render-root .lecture-slide.lecture-slide:is([data-layout="cover"], [data-layout="section"], [data-layout="center"], [data-layout="quote"], [data-layout="fact"], .lead) > :first-child {
-  margin-top: auto;
+  margin-top: auto !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide:is([data-layout="cover"], [data-layout="center"], [data-layout="quote"], [data-layout="fact"], .lead) {
-  text-align: center;
+  text-align: center !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide:is([data-layout="cover"], [data-layout="center"], [data-layout="quote"], [data-layout="fact"], .lead) :is(ul, ol) {
-  display: inline-block;
-  text-align: left;
+  display: inline-block !important;
+  text-align: left !important;
 }
 
 /* cover: 途中に置く表紙・扉 */
 .lecture-render-root .lecture-slide.lecture-slide[data-layout="cover"] h1 {
-  font-size: 2.5rem;
-  line-height: 1.25;
-  margin-bottom: 0.8rem;
+  font-size: 2.5rem !important;
+  line-height: 1.25 !important;
+  margin-bottom: 0.8rem !important;
   border-bottom: none !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide[data-layout="cover"] h2 {
-  font-size: 1.35rem;
-  font-weight: 500;
-  opacity: 0.8;
+  font-size: 1.35rem !important;
+  font-weight: 500 !important;
+  opacity: 0.8 !important;
   border-bottom: none !important;
 }
 
 /* section: 章の区切り */
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="section"]:not(.lead) :is(h1, h2) {
+  text-align: left !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
 .lecture-render-root .lecture-slide.lecture-slide[data-layout="section"] h1 {
-  font-size: 2.3rem;
-  line-height: 1.25;
-  padding-left: 0.6em;
-  border-left: 0.22em solid currentColor;
+  font-size: 2.3rem !important;
+  line-height: 1.25 !important;
+  padding-left: 0.6em !important;
+  border-left: 0.22em solid currentColor !important;
   border-bottom: none !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide[data-layout="section"] h2 {
-  font-size: 1.2rem;
-  font-weight: 500;
-  opacity: 0.75;
-  padding-left: 1em;
+  font-size: 1.2rem !important;
+  font-weight: 500 !important;
+  opacity: 0.75 !important;
+  padding-left: 1em !important;
   border-bottom: none !important;
 }
 
 /* quote: 引用を大きく */
 .lecture-render-root .lecture-slide.lecture-slide[data-layout="quote"] blockquote {
-  font-size: 1.55rem;
-  line-height: 1.6;
-  max-width: 85%;
-  margin-left: auto;
-  margin-right: auto;
-  text-align: left;
+  font-size: 1.55rem !important;
+  line-height: 1.6 !important;
+  max-width: 85% !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  text-align: left !important;
+}
+
+.lecture-render-root .lecture-slide.lecture-slide[data-layout="quote"] blockquote p {
+  font-size: inherit !important;
+  line-height: inherit !important;
 }
 
 /* fact: 大きな数字やキーワードを 1 つ */
 .lecture-render-root .lecture-slide.lecture-slide[data-layout="fact"] h1 {
-  font-size: 4.2rem;
-  line-height: 1.1;
-  margin-bottom: 0.4rem;
+  font-size: 4.2rem !important;
+  line-height: 1.1 !important;
+  margin-bottom: 0.4rem !important;
   border-bottom: none !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide[data-layout="fact"] p {
-  font-size: 1.15rem;
-  opacity: 0.85;
+  font-size: 1.15rem !important;
+  opacity: 0.85 !important;
+}
+
+/* ---- 文字色の指定（color / _color） ---- */
+/* テーマが見出しなどに付けた色より、スライドに指定した色を優先する（背景を持つ部品の中は除く） */
+.lecture-render-root .lecture-slide.lecture-slide[data-slide-color] :is(h1, h2, h3, h4, h5, h6, p, ul, ol, li, strong, em, blockquote, .slide-footer):not(.callout *, .code-block-wrapper *, .mermaid-container *, table *) {
+  color: inherit !important;
+}
+.lecture-render-root .lecture-slide.lecture-slide[data-slide-color] blockquote:not(.callout *) {
+  background: transparent !important;
 }
 
 /* ---- カラム分割（<!-- column -->） ---- */

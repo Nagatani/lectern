@@ -15,6 +15,7 @@
 .lecture-render-root .callout-tip { background-color: #ecfdf5 !important; border-left-color: #10b981 !important; }
 .lecture-render-root .callout-important { background-color: #f5f3ff !important; border-left-color: #8b5cf6 !important; }
 .lecture-render-root .callout-warning { background-color: #fffbeb !important; border-left-color: #f59e0b !important; }
+.lecture-render-root .callout-caution { background-color: #fef2f2 !important; border-left-color: #ef4444 !important; }
 .lecture-render-root th { background-color: #f1f5f9 !important; color: #17202a !important; }
 .lecture-render-root td { background-color: #ffffff !important; color: #17202a !important; }
 .lecture-render-root code:not(pre code) { background-color: #e2e8f0 !important; color: #0f172a !important; }

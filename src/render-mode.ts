@@ -5,12 +5,21 @@
 
 export type RenderMode = "document" | "slide";
 
+/** A one-line YAML value without its quotes and trailing `# comment` (see `yaml_scalar` in converter.rs). */
+export function yamlScalar(raw: string): string {
+  const text = raw.trim();
+  const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|\'\')*)')(?=\s*$|\s+#)/.exec(text);
+  if (quoted) {
+    return quoted[1] !== undefined
+      ? quoted[1].replace(/\\(["\\])/g, "$1")
+      : quoted[2].replace(/\'\'/g, "'");
+  }
+  const bare = /^["']/.test(text) ? text : text.replace(/\s#.*$/, "");
+  return bare.trim().replace(/^["']+|["']+$/g, "");
+}
+
 export function normalizeModeValue(raw: string): RenderMode | null {
-  const v = raw
-    .trim()
-    .replace(/^["']|["']$/g, "")
-    .trim()
-    .toLowerCase();
+  const v = yamlScalar(raw).trim().toLowerCase();
   if (v === "slide" || v === "slides" || v === "presentation") return "slide";
   if (v === "document" || v === "doc" || v === "handout") return "document";
   return null;

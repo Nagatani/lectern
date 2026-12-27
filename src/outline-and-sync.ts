@@ -1,5 +1,8 @@
 /// <reference types="vite/client" />
 
+import { scanLineKinds } from "./block-scan.ts";
+import { yamlScalar } from "./render-mode.ts";
+
 // Load component styles only in browser/Vite environments so pure helpers
 // remain directly importable in Node's `node:test` runner without CSS loaders.
 if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -26,6 +29,8 @@ export type SyncRenderMode = "document" | "slide";
 export interface OutlineQuickJumpDeps {
   /** Return the current markdown document content. */
   getMarkdown: () => string;
+  /** Whether the document is shown as slides (a `---` line then separates slides). */
+  isSlideMode?: () => boolean;
   /** Called when the user selects a heading to jump to. */
   onSelectHeading: (heading: HeadingItem) => void;
   /** Optional: return current 1-based cursor line to pre-highlight the active heading. */
@@ -172,95 +177,82 @@ function findFrontmatterEndLineIndex(lines: IndexedLine[]): number {
   return -1;
 }
 
-/**
- * CommonMark fenced code block tracker mirroring `FenceTracker` in `converter.rs`.
- * Tracks both fence character (`` ` `` or `~`) and opening fence length (>= 3).
- */
-class FenceTracker {
-  private active: { char: "`" | "~"; len: number } | null = null;
-
-  isInFence(): boolean {
-    return this.active !== null;
-  }
-
-  /**
-   * Processes one line and returns true if this line is inside a fenced code block
-   * (including both the opening and closing fence lines).
-   */
-  processLine(line: string): boolean {
-    const trimmed = line.trimStart();
-
-    if (this.active) {
-      const { char, len } = this.active;
-      let count = 0;
-      while (count < trimmed.length && trimmed[count] === char) {
-        count += 1;
-      }
-      if (count >= len && trimmed.slice(count).trim().length === 0) {
-        this.active = null;
-      }
-      return true;
-    }
-
-    const first = trimmed[0];
-    if (first === "`" || first === "~") {
-      let count = 0;
-      while (count < trimmed.length && trimmed[count] === first) {
-        count += 1;
-      }
-      const info = trimmed.slice(count);
-      // CommonMark: backtick fence info string cannot contain backticks
-      if (count >= 3 && (first === "~" || !info.includes("`"))) {
-        this.active = { char: first, len: count };
-        return true;
-      }
-    }
-
-    return false;
-  }
-}
-
 // ============================================================================
 // 1. Pure Helpers: Heading Extraction, Filtering & Cursor Slide Index
 // ============================================================================
 
-const ATX_HEADING_RE = /^[ \t]{0,3}(#{1,3})[ \t]+(.+?)$/;
+const ATX_HEADING_RE = /^[ \t]{0,3}(#{1,3})(?:[ \t]+(.*?))?$/;
+const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-+)[ \t]*$/;
+/** Lines that cannot be part of the paragraph above a Setext underline. */
+const NOT_PARAGRAPH_RE = /^\s*$|^ {0,3}(?:#{1,6}(?:\s|$)|>|[-*+]\s|\d{1,9}[.)]\s|<|(?:[-*_][ \t]*){3,}$)|^(?: {4}|\t)|^\s*\|/;
+
+/** Removes inline Markdown markup so the outline reads like the rendered heading. */
+export function stripInlineMarkup(text: string): string {
+  const codes: string[] = [];
+  return text
+    .replace(/(`+)(.+?)\1(?!`)/g, (_m, _ticks: string, code: string) => `\u0000${codes.push(code.trim()) - 1}\u0000`)
+    .replace(/<!--.*?-->/g, "")
+    .replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+    .replace(/<\/?[a-zA-Z][^>]*>/g, "")
+    .replace(/(\*{1,3}|~~)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+    .replace(/(?<![\p{L}\p{N}_])(_{1,3})(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}_])/gu, "$2")
+    .replace(/\\([!-/:-@[-`{-~])/g, "$1")
+    .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => codes[Number(i)])
+    .trim();
+}
 
 /**
- * Extracts H1-H3 ATX markdown headings while accurately skipping leading YAML
- * frontmatter (`--- ... ---`) and CommonMark fenced code blocks (`` ` `` / `~`).
+ * Extracts H1-H3 headings (ATX and Setext) that are visible in the preview, skipping the
+ * YAML frontmatter, code blocks, HTML comments and display math. In slide mode a `---` line
+ * separates slides instead of underlining a heading.
  */
-export function extractMarkdownHeadings(markdown: string): HeadingItem[] {
+export function extractMarkdownHeadings(
+  markdown: string,
+  opts: { slideMode?: boolean } = {}
+): HeadingItem[] {
   if (!markdown) return [];
 
   const lines = splitLinesWithOffsets(markdown);
   const fmEnd = findFrontmatterEndLineIndex(lines);
-  const startIdx = fmEnd >= 0 ? fmEnd + 1 : 0;
-
-  const fence = new FenceTracker();
+  const body = lines.slice(fmEnd + 1);
+  const kinds = scanLineKinds(body.map((l) => l.text));
   const headings: HeadingItem[] = [];
+  /** 今の段落が始まる行（段落の外なら -1） */
+  let paragraphStart = -1;
 
-  for (let i = startIdx; i < lines.length; i += 1) {
-    const entry = lines[i];
-    if (fence.processLine(entry.text)) {
-      continue;
+  body.forEach((entry, i) => {
+    if (kinds[i] !== "text") {
+      paragraphStart = -1;
+      return;
+    }
+    const push = (level: number, raw: string, at: IndexedLine): void => {
+      const text = stripInlineMarkup(raw);
+      if (text) headings.push({ level: level as 1 | 2 | 3, text, line: at.line, offset: at.startOffset });
+    };
+
+    const underline = SETEXT_UNDERLINE_RE.exec(entry.text);
+    if (underline && paragraphStart >= 0) {
+      const isSeparator = opts.slideMode === true && entry.text.trim() === "---";
+      if (!isSeparator) {
+        const text = body.slice(paragraphStart, i).map((l) => l.text.trim()).join(" ");
+        push(underline[1][0] === "=" ? 1 : 2, text, body[paragraphStart]);
+      }
+      paragraphStart = -1;
+      return;
     }
 
-    const match = ATX_HEADING_RE.exec(entry.text);
-    if (!match) continue;
-
-    const level = match[1].length as 1 | 2 | 3;
-    // Strip optional CommonMark closing `#` sequence preceded by space/tab
-    const text = match[2].replace(/[ \t]+#+[ \t]*$/, "").trim();
-    if (!text) continue;
-
-    headings.push({
-      level,
-      text,
-      line: entry.line,
-      offset: entry.startOffset,
-    });
-  }
+    const atx = ATX_HEADING_RE.exec(entry.text);
+    if (atx) {
+      // Strip optional CommonMark closing `#` sequence preceded by space/tab
+      push(atx[1].length, (atx[2] ?? "").replace(/(^|[ \t]+)#+[ \t]*$/, ""), entry);
+    }
+    if (atx || (paragraphStart < 0 && NOT_PARAGRAPH_RE.test(entry.text)) || !entry.text.trim()) {
+      paragraphStart = -1;
+    } else if (paragraphStart < 0) {
+      paragraphStart = i;
+    }
+  });
 
   return headings;
 }
@@ -305,7 +297,7 @@ function frontmatterHasVisibleHeader(lines: Array<{ text: string }>, fmEnd: numb
     const colonIdx = lines[i].text.indexOf(":");
     if (colonIdx < 0) continue;
     const key = lines[i].text.slice(0, colonIdx).trim().toLowerCase();
-    const val = lines[i].text.slice(colonIdx + 1).trim().replace(/^["']|["']$/g, "");
+    const val = yamlScalar(lines[i].text.slice(colonIdx + 1));
     if (FRONTMATTER_HEADER_KEYS.has(key) && val.length > 0) {
       return true;
     }
@@ -315,7 +307,7 @@ function frontmatterHasVisibleHeader(lines: Array<{ text: string }>, fmEnd: numb
 
 /**
  * Computes the 0-based slide index at `cursorOffset`, skipping leading YAML
- * frontmatter and fenced code blocks, and splitting on standalone `---` lines
+ * frontmatter, code blocks, HTML comments and display math, and splitting on standalone `---` lines
  * (matching `split_slides` and cover-slide generation in `src-tauri/src/converter.rs`).
  */
 export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): number {
@@ -332,7 +324,7 @@ export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): n
   const hasCoverSlide = fmEnd >= 0 && frontmatterHasVisibleHeader(lines, fmEnd);
   const baseOffset = hasCoverSlide ? 1 : 0;
   const startIdx = fmEnd >= 0 ? fmEnd + 1 : 0;
-  const fence = new FenceTracker();
+  const kinds = scanLineKinds(lines.slice(startIdx).map((l) => l.text));
 
   let currentSlideIndex = baseOffset;
   let currentHasContent = false;
@@ -340,9 +332,7 @@ export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): n
 
   for (let i = startIdx; i < lines.length; i += 1) {
     const entry = lines[i];
-    const wasInFence = fence.isInFence();
-    const isFenceLine = fence.processLine(entry.text);
-    const isSeparator = !wasInFence && !isFenceLine && entry.text.trim() === "---";
+    const isSeparator = kinds[i - startIdx] === "text" && entry.text.trim() === "---";
 
     if (cursorSlideIndex === null && clampedOffset <= entry.endOffset) {
       cursorSlideIndex = currentSlideIndex;
@@ -928,7 +918,9 @@ export function createOutlineQuickJump(deps: OutlineQuickJumpDeps): OutlineQuick
 
   return {
     open() {
-      allHeadings = extractMarkdownHeadings(deps.getMarkdown());
+      allHeadings = extractMarkdownHeadings(deps.getMarkdown(), {
+        slideMode: deps.isSlideMode?.() ?? false,
+      });
       elFilter.value = "";
       const currentLine = deps.getCurrentLine?.();
       renderList("", currentLine);

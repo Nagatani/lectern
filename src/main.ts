@@ -78,6 +78,7 @@ import {
 } from "./file-sync";
 import { renderMathAndDiagrams } from "./preview-render";
 import { sanitizePreviewHtml } from "./sanitize";
+import { restoreLectureStyles, scopeLectureStyles } from "./style-scope";
 import { interceptLinkClicks, type LinkTarget } from "./link-navigation";
 import { extractUpdaterNotes } from "./updater-notes";
 import { SessionStore, type SessionState } from "./session-store";
@@ -644,7 +645,8 @@ function updateMarkdownFrontmatterTheme(newThemeId: string, insertIfMissing: boo
   const updatedLines = lines.map((line) => {
     if (/^\s*theme\s*:/i.test(line)) {
       foundThemeLine = true;
-      return `theme: ${newThemeId}`;
+      const comment = /\s#.*$/.exec(line)?.[0] ?? "";
+      return `theme: ${newThemeId}${comment}`;
     }
     return line;
   });
@@ -973,6 +975,7 @@ async function compileCurrentMarkdown(syncThemeFromFrontmatter = true): Promise<
       }
 
       elPreviewContent.innerHTML = sanitizePreviewHtml(res.html);
+      scopeLectureStyles(elPreviewContent);
       markMissingImages(elPreviewContent, res.missing_images ?? []);
       updateMissingImagesIndicator(res.missing_images ?? []);
       elCompileTime.textContent = `レンダリング: ${res.elapsed_ms} ms`;
@@ -2111,6 +2114,7 @@ async function createNewFileFlow(): Promise<void> {
 function getFullyRenderedPreviewHtml(): string {
   // Temporarily unhide all slides so exported HTML/PDF includes all slides
   const clone = elPreviewContent.cloneNode(true) as HTMLElement;
+  restoreLectureStyles(clone);
   // プレビュー専用の「画像が見つかりません」表示は出力に含めない
   clone.querySelectorAll(".preview-missing-image-note").forEach((n) => n.remove());
   clone.querySelectorAll("img.preview-missing-image").forEach((img) => img.classList.remove("preview-missing-image"));
@@ -4117,6 +4121,7 @@ async function initApp(): Promise<void> {
   updateScrollSyncToggleUI(settingsController.getSettings().syncScroll);
   outlineQuickJump = createOutlineQuickJump({
     getMarkdown: () => elEditor.value,
+    isSlideMode: () => state.mode === "slide",
     getCurrentLine: () => getCursorLineCol(elEditor).line,
     onSelectHeading: (heading) => {
       goToLine(heading.line);
