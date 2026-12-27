@@ -524,6 +524,8 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
 
   btnReset.addEventListener("click", () => {
     commit({ ...DEFAULT_EDITOR_SETTINGS });
+    setColorSchemePreference("system");
+    syncControlsFromState();
     deps.onLog?.("環境設定を初期値にリセットしました");
   });
 
@@ -587,8 +589,7 @@ export interface ClipboardImagePasteDeps {
    */
   savePastedImage: (bytes: Uint8Array, ext: string) => Promise<string>;
   /**
-   * Insert Markdown text at the current editor cursor in an Undo-safe manner
-   * (e.g. via `execCommand("insertText")` / `replaceTextareaRange`).
+   * Insert Markdown text into the document the image was pasted into, in an Undo-safe manner.
    */
   insertText: (text: string) => void;
   /** Optional status / activity log callback */
@@ -629,6 +630,10 @@ export async function handleClipboardImagePaste(
   }
 
   if (!matchedItem) {
+    return false;
+  }
+  // 表計算ソフトなどは、文字と一緒にその見た目の画像も渡す。文字があれば通常の貼り付けに任せる
+  if (ev.clipboardData?.getData("text/plain").trim()) {
     return false;
   }
 

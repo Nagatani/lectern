@@ -213,6 +213,7 @@
           <div class="editor-container">
             <div id="line-numbers" class="line-numbers" aria-hidden="true">1</div>
             <div class="editor-stage">
+              <pre id="editor-marks" class="editor-highlight-layer editor-marks-layer" aria-hidden="true"></pre>
               <pre id="editor-highlight" class="editor-highlight-layer" aria-hidden="true"></pre>
               <textarea
                 id="markdown-editor"
@@ -297,16 +298,17 @@
       <form method="dialog" id="modal-prompt-form" class="dialog-form">
         <h2 id="modal-prompt-title" class="dialog-title">入力</h2>
         <p id="modal-prompt-desc" class="dialog-desc"></p>
-        <input type="text" id="modal-prompt-input" class="dialog-input" autofocus />
+        <input type="text" id="modal-prompt-input" class="dialog-input" aria-describedby="modal-prompt-error" autofocus />
+        <p id="modal-prompt-error" class="dialog-error" role="alert" hidden></p>
         <div class="dialog-actions">
-          <button type="submit" value="cancel" class="btn btn-secondary">キャンセル</button>
+          <button type="button" data-dialog-cancel class="btn btn-secondary">キャンセル</button>
           <button type="submit" value="ok" class="btn btn-primary">決定</button>
         </div>
       </form>
     </dialog>
 
     <!-- Modal Dialog: Custom CSS Theme Editor -->
-    <dialog id="modal-theme-editor" closedby="any" aria-labelledby="modal-theme-title">
+    <dialog id="modal-theme-editor" closedby="closerequest" aria-labelledby="modal-theme-title">
       <form method="dialog" class="dialog-form dialog-wide">
         <h2 id="modal-theme-title" class="dialog-title">カスタム CSS テーマの編集・保存</h2>
         <p class="dialog-desc">
@@ -332,7 +334,7 @@
           ></textarea>
         </div>
         <div class="dialog-actions">
-          <button type="submit" value="cancel" class="btn btn-secondary">閉じる</button>
+          <button type="button" data-dialog-cancel class="btn btn-secondary">閉じる</button>
           <button type="submit" value="apply-only" class="btn btn-secondary" title="ファイル保存せず現在のプレビュー・出力に一時適用">
             一時適用のみ
           </button>

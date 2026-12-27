@@ -7,9 +7,10 @@
  * - Cursor line/column tracking & Go to Line (Cmd/Ctrl+G)
  * - Inline Find & Replace bar (Cmd/Ctrl+F, Cmd/Ctrl+H) with case-sensitive & regex toggles
  *
- * Every text mutation delegates to `replaceRange` (which uses `execCommand("insertText")`
- * under the hood) so OS-native Undo / Redo (`Cmd+Z` / `Cmd+Shift+Z`) works seamlessly.
+ * Every text mutation delegates to `replaceRange`, which records it in the document's undo history.
  */
+
+import type { EditorMarksController } from "./editor-marks";
 
 export type ReplaceRangeFn = (
   text: string,
@@ -18,8 +19,6 @@ export type ReplaceRangeFn = (
   nextSelStart?: number,
   nextSelEnd?: number
 ) => void;
-
-const INDENT = "  ";
 
 function getLineBounds(value: string, start: number, end: number): { blockStart: number; blockEnd: number } {
   const blockStart = start === 0 ? 0 : value.lastIndexOf("\n", start - 1) + 1;
@@ -36,14 +35,16 @@ function getLineBounds(value: string, start: number, end: number): { blockStart:
 export function indentOrOutdentSelection(
   editor: HTMLTextAreaElement,
   outdent: boolean,
-  replaceRange: ReplaceRangeFn
+  replaceRange: ReplaceRangeFn,
+  indentWidth = 2
 ): void {
+  const INDENT = " ".repeat(indentWidth);
   const value = editor.value;
   const start = editor.selectionStart;
   const end = editor.selectionEnd;
   const selected = value.slice(start, end);
 
-  // Simple single-cursor Tab -> insert 2 spaces
+  // Simple single-cursor Tab -> insert one indent
   if (!outdent && start === end) {
     replaceRange(INDENT, start, end, start + INDENT.length, start + INDENT.length);
     return;
@@ -66,10 +67,8 @@ export function indentOrOutdentSelection(
       let removed = 0;
       if (line.startsWith("\t")) {
         removed = 1;
-      } else if (line.startsWith("  ")) {
-        removed = 2;
-      } else if (line.startsWith(" ")) {
-        removed = 1;
+      } else {
+        while (removed < indentWidth && line[removed] === " ") removed++;
       }
       if (idx === 0) firstLineDelta = -removed;
       totalDelta -= removed;
@@ -109,12 +108,15 @@ export function handleSmartEnter(
   const value = editor.value;
   const lineStart = start === 0 ? 0 : value.lastIndexOf("\n", start - 1) + 1;
   const beforeCursor = value.slice(lineStart, start);
+  const nextNewline = value.indexOf("\n", start);
+  // カーソルより後ろに文字がある項目は、空の項目として扱わない
+  const hasTextAfter = value.slice(start, nextNewline === -1 ? value.length : nextNewline).trim() !== "";
 
   // 1. Task list: `  - [ ] text` or `  - [x] text`
   const taskMatch = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*)$/.exec(beforeCursor);
   if (taskMatch) {
     const [, prefix, rest] = taskMatch;
-    if (rest.trim() === "") {
+    if (rest.trim() === "" && !hasTextAfter) {
       // Clear empty task list marker
       replaceRange("", lineStart, start, lineStart, lineStart);
       return true;
@@ -129,7 +131,7 @@ export function handleSmartEnter(
   const ulMatch = /^(\s*[-*+]\s+)(.*)$/.exec(beforeCursor);
   if (ulMatch) {
     const [, prefix, rest] = ulMatch;
-    if (rest.trim() === "") {
+    if (rest.trim() === "" && !hasTextAfter) {
       replaceRange("", lineStart, start, lineStart, lineStart);
       return true;
     }
@@ -142,7 +144,7 @@ export function handleSmartEnter(
   const olMatch = /^(\s*)(\d+)(\.\s+)(.*)$/.exec(beforeCursor);
   if (olMatch) {
     const [, indent, numStr, dotSpace, rest] = olMatch;
-    if (rest.trim() === "") {
+    if (rest.trim() === "" && !hasTextAfter) {
       replaceRange("", lineStart, start, lineStart, lineStart);
       return true;
     }
@@ -156,7 +158,7 @@ export function handleSmartEnter(
   const quoteMatch = /^(\s*>+\s?)(.*)$/.exec(beforeCursor);
   if (quoteMatch) {
     const [, prefix, rest] = quoteMatch;
-    if (rest.trim() === "") {
+    if (rest.trim() === "" && !hasTextAfter) {
       replaceRange("", lineStart, start, lineStart, lineStart);
       return true;
     }
@@ -262,6 +264,8 @@ const WRAP_PAIRS: Record<string, string> = {
   "{": "}",
   "「": "」",
   "（": "）",
+  "『": "』",
+  "【": "】",
   "$": "$",
 };
 
@@ -284,6 +288,43 @@ export function wrapSelectionWithPair(
   const wrapped = `${key}${selected}${close}`;
   replaceRange(wrapped, start, end, start + key.length, end + key.length);
   return true;
+}
+
+/**
+ * 日本語入力の全角括弧は、変換を経て選択範囲を置き換えた後に届く。
+ * 置き換わった直後の本文に対して、元の選択文字列を括弧の中に戻す。
+ * `start` は選択範囲の先頭、`data` は確定した文字列
+ */
+export function wrapAfterComposition(
+  editor: HTMLTextAreaElement,
+  start: number,
+  selected: string,
+  data: string,
+  replaceRange: ReplaceRangeFn
+): boolean {
+  const open = data.charAt(0);
+  const close = WRAP_PAIRS[open];
+  if (!selected || !close || (data !== open && data !== open + close)) return false;
+  if (editor.value.slice(start, start + data.length) !== data) return false;
+  const innerStart = start + open.length;
+  replaceRange(`${open}${selected}${close}`, start, start + data.length, innerStart, innerStart + selected.length);
+  return true;
+}
+
+/**
+ * 見出し・コールアウトなどのブロックを挿入するときに、前後の本文と混ざらないよう空行を補う。
+ * `block` の前後の改行は取り除いて数え直す
+ */
+export function padBlockInsertion(value: string, start: number, end: number, block: string): string {
+  const before = value.slice(0, start);
+  const after = value.slice(end);
+  const lead = before.trim() === "" ? (before === "" || before.endsWith("\n") ? "" : "\n") : "\n".repeat(2 - countNewlines(/(?:\n[ \t]*)*$/, before));
+  const trail = after.trim() === "" ? (after.startsWith("\n") ? "" : "\n") : "\n".repeat(2 - countNewlines(/^(?:[ \t]*\n)*/, after));
+  return `${lead}${block.replace(/^\n+|\n+$/g, "")}${trail}`;
+}
+
+function countNewlines(edge: RegExp, text: string): number {
+  return Math.min(2, (edge.exec(text)?.[0].match(/\n/g) ?? []).length);
 }
 
 export function getCursorLineCol(editor: HTMLTextAreaElement): { line: number; col: number } {
@@ -357,7 +398,8 @@ export function scrollEditorToOffset(editor: HTMLTextAreaElement, offset: number
   editor.dispatchEvent(new Event("scroll"));
 }
 
-export function jumpToLine(editor: HTMLTextAreaElement, targetLine: number): void {
+/** 指定行の先頭へカーソルを移す。移動した行の範囲を返す（そのまま入力しても行が消えないよう、選択はしない） */
+export function jumpToLine(editor: HTMLTextAreaElement, targetLine: number): { start: number; end: number } {
   const lines = editor.value.split("\n");
   const clamped = Math.min(lines.length, Math.max(1, targetLine));
   let offset = 0;
@@ -366,8 +408,9 @@ export function jumpToLine(editor: HTMLTextAreaElement, targetLine: number): voi
   }
   const lineEnd = offset + lines[clamped - 1].length;
   editor.focus({ preventScroll: true });
-  editor.setSelectionRange(offset, lineEnd);
+  editor.setSelectionRange(offset, offset);
   scrollEditorToOffset(editor, offset);
+  return { start: offset, end: lineEnd };
 }
 
 // ============================================================================
@@ -383,29 +426,71 @@ export interface FindReplaceController {
 interface MatchSpan {
   start: number;
   end: number;
+  match: RegExpExecArray;
 }
 
-export function expandMatchReplacement(
-  matchedText: string,
-  query: string,
-  replacement: string,
-  useRegex: boolean,
-  caseSensitive: boolean
-): string {
-  if (!useRegex) {
-    return replacement;
-  }
+const MAX_SHOWN_MATCHES = 5000;
+
+/** Expands `$1`, `$&`, `$<name>` and so on, the way `String.prototype.replace` does. */
+export function expandReplacement(match: RegExpExecArray, template: string): string {
+  return template.replace(/\$(?:([$&`'])|(\d{1,2})|<([^>]*)>)/g, (whole, symbol, digits, name) => {
+    if (symbol === "$") return "$";
+    if (symbol === "&") return match[0];
+    if (symbol === "`") return match.input.slice(0, match.index);
+    if (symbol === "'") return match.input.slice(match.index + match[0].length);
+    if (name !== undefined) return match.groups ? (match.groups[name] ?? "") : whole;
+    const two = Number(digits);
+    if (two >= 1 && two < match.length) return match[two] ?? "";
+    const one = Number(String(digits)[0]);
+    if (String(digits).length === 2 && one >= 1 && one < match.length) return (match[one] ?? "") + digits[1];
+    return whole;
+  });
+}
+
+/** Builds the search pattern, or null when `query` is empty or not a valid expression. */
+export function buildSearchRegex(query: string, opts: { useRegex: boolean; caseSensitive: boolean }): RegExp | null {
+  if (!query) return null;
+  const flags = `g${opts.caseSensitive ? "" : "i"}${opts.useRegex ? "m" : ""}`;
   try {
-    return matchedText.replace(new RegExp(query, caseSensitive ? "" : "i"), replacement);
-  } catch (_) {
-    return replacement;
+    return new RegExp(opts.useRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
+  } catch {
+    return null;
   }
+}
+
+/** Every match in `text`. Zero-length matches (`^`, `$`, lookarounds) count too. */
+export function* iterateMatches(regex: RegExp, text: string): Generator<RegExpExecArray> {
+  regex.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(text)) !== null) {
+    yield m;
+    if (m[0].length === 0) regex.lastIndex += 1;
+  }
+}
+
+/** Replaces every match, evaluating the pattern against the whole text so that `^` and lookarounds work. */
+export function replaceAllMatches(
+  text: string,
+  regex: RegExp,
+  template: string,
+  useRegex: boolean
+): { text: string; count: number } {
+  let out = "";
+  let pos = 0;
+  let count = 0;
+  for (const m of iterateMatches(regex, text)) {
+    out += text.slice(pos, m.index) + (useRegex ? expandReplacement(m, template) : template);
+    pos = m.index + m[0].length;
+    count += 1;
+  }
+  return { text: out + text.slice(pos), count };
 }
 
 export function setupFindReplaceBar(
   editor: HTMLTextAreaElement,
   replaceRange: ReplaceRangeFn,
-  onStatus: (msg: string) => void
+  onStatus: (msg: string) => void,
+  marks: EditorMarksController
 ): FindReplaceController {
   const elBar = document.getElementById("find-replace-bar") as HTMLElement;
   const elFindInput = document.getElementById("find-input") as HTMLInputElement;
@@ -426,15 +511,13 @@ export function setupFindReplaceBar(
   let matches: MatchSpan[] = [];
   let currentMatchIdx = -1;
 
-  function buildSearchRegex(query: string): RegExp | null {
-    if (!query) return null;
-    const flags = caseSensitive ? "g" : "gi";
-    try {
-      const pattern = useRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(pattern, flags);
-    } catch (_) {
-      return null;
-    }
+  const isBusyWithIme = (e: KeyboardEvent): boolean => e.isComposing || e.keyCode === 229;
+
+  /** 件数の表示と、本文上の一致箇所の強調を更新する */
+  function showMatches(): void {
+    const total = matches.length >= MAX_SHOWN_MATCHES ? `${matches.length}+` : String(matches.length);
+    elMatchCount.textContent = matches.length === 0 ? "0 / 0" : `${currentMatchIdx + 1} / ${total}`;
+    marks.setMatches(elBar.hidden ? [] : matches, currentMatchIdx);
   }
 
   function computeMatches(): void {
@@ -442,62 +525,49 @@ export function setupFindReplaceBar(
     matches = [];
     elFindInput.classList.remove("invalid");
 
-    if (!query) {
-      currentMatchIdx = -1;
-      elMatchCount.textContent = "0 / 0";
-      return;
-    }
-
-    const regex = buildSearchRegex(query);
+    const regex = buildSearchRegex(query, { useRegex, caseSensitive });
     if (!regex) {
       currentMatchIdx = -1;
-      elFindInput.classList.add("invalid");
-      elMatchCount.textContent = "正規表現エラー";
+      showMatches();
+      if (query) {
+        elFindInput.classList.add("invalid");
+        elMatchCount.textContent = "正規表現エラー";
+      }
       return;
     }
 
-    const text = editor.value;
-    let m: RegExpExecArray | null;
-    while ((m = regex.exec(text)) !== null) {
-      if (m[0].length === 0) {
-        regex.lastIndex += 1;
-        continue;
-      }
-      matches.push({ start: m.index, end: m.index + m[0].length });
-      if (matches.length >= 5000) break;
+    for (const match of iterateMatches(regex, editor.value)) {
+      matches.push({ start: match.index, end: match.index + match[0].length, match });
+      if (matches.length >= MAX_SHOWN_MATCHES) break;
     }
 
     if (matches.length === 0) {
       currentMatchIdx = -1;
-      elMatchCount.textContent = "0 / 0";
-    } else {
-      if (currentMatchIdx < 0 || currentMatchIdx >= matches.length) {
-        const cursor = editor.selectionStart;
-        const nextIdx = matches.findIndex((s) => s.start >= cursor);
-        currentMatchIdx = nextIdx === -1 ? 0 : nextIdx;
-      }
-      elMatchCount.textContent = `${currentMatchIdx + 1} / ${matches.length}`;
+    } else if (currentMatchIdx < 0 || currentMatchIdx >= matches.length) {
+      const cursor = editor.selectionStart;
+      const nextIdx = matches.findIndex((s) => s.start >= cursor);
+      currentMatchIdx = nextIdx === -1 ? 0 : nextIdx;
     }
+    showMatches();
   }
 
-  function selectMatch(idx: number, focusEditor = false): void {
+  function selectMatch(idx: number): void {
     if (matches.length === 0) return;
     currentMatchIdx = ((idx % matches.length) + matches.length) % matches.length;
     const span = matches[currentMatchIdx];
-    elMatchCount.textContent = `${currentMatchIdx + 1} / ${matches.length}`;
-    if (focusEditor) {
-      editor.focus({ preventScroll: true });
-    }
     editor.setSelectionRange(span.start, span.end);
     scrollEditorToOffset(editor, span.start);
+    showMatches();
   }
 
   function findNext(): void {
     computeMatches();
     if (matches.length === 0) return;
-    const cursor = editor.selectionEnd;
-    const nextIdx = matches.findIndex((s) => s.start >= cursor);
-    selectMatch(nextIdx === -1 ? 0 : nextIdx, false);
+    const { selectionStart, selectionEnd } = editor;
+    const nextIdx = matches.findIndex(
+      (s) => s.start >= selectionEnd && !(s.start === selectionStart && s.end === selectionEnd)
+    );
+    selectMatch(nextIdx === -1 ? 0 : nextIdx);
   }
 
   function findPrev(): void {
@@ -511,7 +581,7 @@ export function setupFindReplaceBar(
         break;
       }
     }
-    selectMatch(prevIdx === -1 ? matches.length - 1 : prevIdx, false);
+    selectMatch(prevIdx === -1 ? matches.length - 1 : prevIdx);
   }
 
   function replaceCurrent(): void {
@@ -521,48 +591,36 @@ export function setupFindReplaceBar(
     // Check if current editor selection already matches one of the spans
     const selStart = editor.selectionStart;
     const selEnd = editor.selectionEnd;
-    let targetIdx = matches.findIndex((s) => s.start === selStart && s.end === selEnd);
+    const targetIdx = matches.findIndex((s) => s.start === selStart && s.end === selEnd);
     if (targetIdx === -1) {
-      selectMatch(currentMatchIdx >= 0 ? currentMatchIdx : 0, false);
+      selectMatch(currentMatchIdx >= 0 ? currentMatchIdx : 0);
       return;
     }
 
     const span = matches[targetIdx];
-    const matchedText = editor.value.slice(span.start, span.end);
-    const replacement = expandMatchReplacement(
-      matchedText,
-      elFindInput.value,
-      elReplaceInput.value,
-      useRegex,
-      caseSensitive
-    );
-    replaceRange(replacement, span.start, span.end, span.start + replacement.length, span.start + replacement.length);
+    const replacement = useRegex ? expandReplacement(span.match, elReplaceInput.value) : elReplaceInput.value;
+    const next = span.start + replacement.length;
+    replaceRange(replacement, span.start, span.end, next, next);
     computeMatches();
-    if (matches.length > 0) {
-      selectMatch(targetIdx < matches.length ? targetIdx : 0, false);
-    }
-    elFindInput.focus();
+    // 置換後の文字列の中にある一致を選び直さないよう、その後ろから探す
+    const nextIdx = matches.findIndex((s) => s.start >= next && !(s.start === s.end && s.start === next));
+    selectMatch(nextIdx === -1 ? 0 : nextIdx);
   }
 
   function replaceAll(): void {
-    const query = elFindInput.value;
-    const regex = buildSearchRegex(query);
+    const regex = buildSearchRegex(elFindInput.value, { useRegex, caseSensitive });
     if (!regex) return;
 
     const original = editor.value;
-    const replacement = elReplaceInput.value;
-    let count = 0;
-    const replaced = original.replace(regex, (match) => {
-      count += 1;
-      return expandMatchReplacement(match, query, replacement, useRegex, caseSensitive);
-    });
+    const { text: replaced, count } = replaceAllMatches(original, regex, elReplaceInput.value, useRegex);
 
     if (count === 0) {
       onStatus("置換対象が見つかりませんでした");
       return;
     }
 
-    replaceRange(replaced, 0, original.length, 0, 0);
+    const cursor = Math.min(editor.selectionStart, replaced.length);
+    replaceRange(replaced, 0, original.length, cursor, cursor);
     computeMatches();
     onStatus(`${count} 件を置換しました (Cmd+Z / Ctrl+Z で元に戻せます)`);
     elFindInput.focus();
@@ -591,6 +649,7 @@ export function setupFindReplaceBar(
 
   function close(): void {
     elBar.hidden = true;
+    marks.setMatches([], -1);
     editor.focus({ preventScroll: true });
   }
 
@@ -599,12 +658,13 @@ export function setupFindReplaceBar(
     currentMatchIdx = -1;
     computeMatches();
     if (matches.length > 0) {
-      selectMatch(currentMatchIdx, false);
+      selectMatch(currentMatchIdx);
     }
   });
 
   // IME-safe Enter handling in Find input (`isComposing || keyCode === 229`)
   elFindInput.addEventListener("keydown", (e) => {
+    if (isBusyWithIme(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       close();
@@ -612,7 +672,6 @@ export function setupFindReplaceBar(
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      if (e.isComposing || e.keyCode === 229) return;
       if (e.shiftKey) {
         findPrev();
       } else {
@@ -622,6 +681,7 @@ export function setupFindReplaceBar(
   });
 
   elReplaceInput.addEventListener("keydown", (e) => {
+    if (isBusyWithIme(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       close();
@@ -629,7 +689,6 @@ export function setupFindReplaceBar(
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      if (e.isComposing || e.keyCode === 229) return;
       replaceCurrent();
     }
   });

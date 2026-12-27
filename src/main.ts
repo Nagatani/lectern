@@ -7,6 +7,9 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
 import "../src-tauri/assets/export/slide-layouts.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
+import { EditHistory, type EditSelection, type HistoryStep } from "./edit-history";
+import { createEditorMarks } from "./editor-marks";
+import { imageMarkdown } from "./image-markdown";
 import { createLineGutter } from "./line-gutter";
 import { type BatchExportController, type BatchKind, type BatchSourceFile, setupBatchExport } from "./batch-export";
 import {
@@ -32,8 +35,10 @@ import {
   indentOrOutdentSelection,
   jumpToLine,
   moveSelectedLines,
+  padBlockInsertion,
   scrollEditorToOffset,
   setupFindReplaceBar,
+  wrapAfterComposition,
   wrapSelectionWithPair,
 } from "./editor-features";
 import {
@@ -159,6 +164,7 @@ const state = {
 const elEditor = document.getElementById("markdown-editor") as HTMLTextAreaElement;
 const elEditorTabsBar = document.getElementById("editor-tabs-bar") as HTMLDivElement;
 const elEditorHighlight = document.getElementById("editor-highlight") as HTMLPreElement;
+const elEditorMarks = document.getElementById("editor-marks") as HTMLPreElement;
 const elLineNumbers = document.getElementById("line-numbers") as HTMLDivElement;
 const elEditorCursorPos = document.getElementById("editor-cursor-pos") as HTMLElement;
 const elEditorStats = document.getElementById("editor-stats") as HTMLSpanElement;
@@ -203,6 +209,7 @@ const modalPrompt = document.getElementById("modal-prompt") as HTMLDialogElement
 const modalPromptTitle = document.getElementById("modal-prompt-title") as HTMLHeadingElement;
 const modalPromptDesc = document.getElementById("modal-prompt-desc") as HTMLParagraphElement;
 const modalPromptInput = document.getElementById("modal-prompt-input") as HTMLInputElement;
+const modalPromptError = document.getElementById("modal-prompt-error") as HTMLParagraphElement;
 
 const modalThemeEditor = document.getElementById("modal-theme-editor") as HTMLDialogElement;
 const inputThemeId = document.getElementById("theme-id-input") as HTMLInputElement;
@@ -248,7 +255,17 @@ let pendingUpdate: Update | null = null;
 // Modern Web Guidance: <dialog closedby="any"> Fallback & Dark Mode Toggle
 // ============================================================================
 
+/** ダイアログの表示中は、背後の文書やタブを操作しない */
+function isModalOpen(): boolean {
+  return document.querySelector("dialog:modal") !== null;
+}
+
 function setupDialogFallbacks(): void {
+  // キャンセルを submit にすると、入力欄での Enter がキャンセル扱いになるため、ボタンとして閉じる
+  document.addEventListener("click", (e) => {
+    const btn = e.target instanceof Element ? e.target.closest("[data-dialog-cancel]") : null;
+    btn?.closest("dialog")?.close("cancel");
+  });
   if (!("closedBy" in HTMLDialogElement.prototype)) {
     const outside = (e: PointerEvent, dialog: HTMLDialogElement) => {
       const r = dialog.getBoundingClientRect();
@@ -273,25 +290,37 @@ function setupDialogFallbacks(): void {
   }
 }
 
-function promptModal(title: string, desc: string, defaultValue = ""): Promise<string | null> {
+/** 入力ダイアログ。`validate` がメッセージを返すあいだは閉じずに、その内容を表示する */
+function promptModal(
+  title: string,
+  desc: string,
+  defaultValue = "",
+  validate: (value: string) => string | null = () => null
+): Promise<string | null> {
   return new Promise((resolve) => {
     modalPromptTitle.textContent = title;
     modalPromptDesc.textContent = desc;
     modalPromptInput.value = defaultValue;
+    modalPromptError.hidden = true;
     modalPrompt.returnValue = "";
 
+    const onSubmit = (e: Event) => {
+      const error = validate(modalPromptInput.value.trim());
+      if (!error) return;
+      e.preventDefault();
+      modalPromptError.textContent = error;
+      modalPromptError.hidden = false;
+      modalPromptInput.select();
+    };
     const onClose = () => {
-      modalPrompt.removeEventListener("close", onClose);
+      modalPrompt.removeEventListener("submit", onSubmit);
       const ret = modalPrompt.returnValue;
       modalPrompt.returnValue = "";
-      if (ret === "ok" && modalPromptInput.value.trim()) {
-        resolve(modalPromptInput.value.trim());
-      } else {
-        resolve(null);
-      }
+      resolve(ret === "ok" ? modalPromptInput.value.trim() || null : null);
     };
 
-    modalPrompt.addEventListener("close", onClose);
+    modalPrompt.addEventListener("submit", onSubmit);
+    modalPrompt.addEventListener("close", onClose, { once: true });
     modalPrompt.showModal();
     modalPromptInput.focus();
     modalPromptInput.select();
@@ -685,6 +714,7 @@ function updateCursorPosIndicator(): void {
 
 // 折り返し表示でも本文の各行と位置がそろうよう、行番号ごとに折り返し後の高さを与える
 const lineGutter = createLineGutter(elEditor, elLineNumbers);
+const editorMarks = createEditorMarks(elEditor, elEditorMarks);
 
 function updateLineNumbersAndStats(): void {
   const text = elEditor.value;
@@ -735,14 +765,21 @@ function scheduleAutoSave(): void {
   );
 }
 
+/** 今の本文を「無題」のタブにする */
+function adoptUntitledDocument(): EditorTabDocument {
+  if (!editorTabBar) throw new Error("タブの準備ができていません");
+  const tab = editorTabBar.adoptUntitledTab(captureEditorSnapshot());
+  state.currentFilePath = "";
+  state.currentFileName = tab.fileName;
+  if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = tab.fileName;
+  return tab;
+}
+
 /** 表示中の文書の未保存状態を更新する。ファイルを開いていないときの入力は「無題」のタブとして扱う */
 function markDirty(dirty: boolean): void {
   if (dirty && editorTabBar && !editorTabBar.getActiveTab()) {
     if (elEditor.value === "") return;
-    const tab = editorTabBar.adoptUntitledTab(captureEditorSnapshot());
-    state.currentFilePath = "";
-    state.currentFileName = tab.fileName;
-    if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = tab.fileName;
+    adoptUntitledDocument();
   }
   const activeTab = editorTabBar?.getActiveTab() ?? null;
   // 空に戻した無題の文書には、保存するものがない
@@ -1054,7 +1091,7 @@ function clearCurrentOpenFile(): void {
   state.currentFilePath = "";
   state.currentFileName = "";
   updateWindowTitle();
-  elEditor.value = "";
+  setEditorBaseline("");
   if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = "未選択";
   markDirty(false);
   updateLineNumbersAndStats();
@@ -1167,7 +1204,8 @@ async function reloadActiveFileIfChangedExternally(): Promise<void> {
     fileMtimes.record(filePath, mtime_ms);
     if (content === elEditor.value) return;
     const { selectionStart, selectionEnd, scrollTop } = elEditor;
-    elEditor.value = content;
+    recordEdit(content);
+    setEditorBaseline(content);
     const max = content.length;
     elEditor.setSelectionRange(Math.min(selectionStart, max), Math.min(selectionEnd, max));
     elEditor.scrollTop = scrollTop;
@@ -1363,7 +1401,8 @@ async function applyActiveTab(tab: EditorTabDocument | null): Promise<void> {
   updateWindowTitle();
   state.currentSlideIndex = tab.slideIndex;
 
-  elEditor.value = tab.content;
+  tab.history ??= new EditHistory();
+  setEditorBaseline(tab.content);
   lastFrontmatterMode = frontmatterMode(tab.content);
   const tabMode = preferredRenderMode(tab.id, tab.content);
   applyRenderModeUi(tabMode);
@@ -1865,7 +1904,7 @@ async function openFile(
     updateWindowTitle();
     state.currentSlideIndex = 0;
 
-    elEditor.value = content;
+    setEditorBaseline(content);
     if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = displayName;
     markDirty(false);
     updateLineNumbersAndStats();
@@ -1932,6 +1971,7 @@ async function createNewFileFlow(): Promise<void> {
       editorTabBar?.setTabDirty(false, replaced.id);
       sessionStore.clearBackup(replaced.id);
       replaced.content = await readFileTracked(createdPath);
+      replaced.history = undefined;
       if (editorTabBar?.getActiveTab()?.id === replaced.id) {
         await applyActiveTab(replaced);
       }
@@ -2403,6 +2443,11 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
 
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.userAgent);
 
+/** ショートカットの修飾キー。macOS の Ctrl は OS 標準のカーソル移動（Ctrl+F など）に使われるため含めない */
+function isModKey(e: KeyboardEvent): boolean {
+  return IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey;
+}
+
 /** "Mod+Shift+E" を OS に合わせた表記（⌘⇧E / Ctrl+Shift+E）にする */
 function formatShortcut(spec: string): string {
   const parts = spec.split("+");
@@ -2545,10 +2590,39 @@ const SNIPPETS: Record<string, string> = {
     '\n<div class="lecture-columns">\n<div>\n\n### 左カラム：理論・定義\n- 線形変換 $T: V \\to W$\n- 核 $\\ker(T)$ と像 $\\mathrm{Im}(T)$\n\n</div>\n<div>\n\n### 右カラム：具体例・応用\n- 次元定理: $\\dim V = \\dim \\ker(T) + \\dim \\mathrm{Im}(T)$\n- 主成分分析 (PCA) への応用\n\n</div>\n</div>\n',
 };
 
-/**
- * OS標準の Undo / Redo スタック（Cmd+Z / Cmd+Shift+Z 等）を維持したまま
- * エディタの指定範囲をテキストで置換・挿入する
- */
+// --- 編集履歴（元に戻す・やり直す） ---
+
+/** 履歴に記録済みの本文。次の変更との差分を取る基準になる */
+let recordedValue = "";
+/** 直前の選択範囲（変更前のカーソル位置として履歴に残す） */
+let lastSelection: EditSelection = { start: 0, end: 0 };
+
+function currentSelection(): EditSelection {
+  return { start: elEditor.selectionStart, end: elEditor.selectionEnd };
+}
+
+/** 履歴に残さずに本文を差し替える（タブの切り替えなど） */
+function setEditorBaseline(content: string): void {
+  elEditor.value = content;
+  recordedValue = elEditor.value;
+  lastSelection = currentSelection();
+}
+
+/** 前回の記録から `next` への変更を、表示中のタブの履歴に残す */
+function recordEdit(next: string, opts: { typing?: boolean } = {}): void {
+  editorTabBar?.getActiveTab()?.history?.record(recordedValue, next, lastSelection, currentSelection(), opts);
+  recordedValue = next;
+}
+
+/** 本文が変わった後の共通処理 */
+function afterEditorChange(): void {
+  followFrontmatterModeEdit();
+  markDirty(true);
+  updateLineNumbersAndStats();
+  scheduleCompile();
+}
+
+/** エディタの指定範囲を置き換え、1 回の操作として履歴に残す */
 function replaceEditorRangeWithUndo(
   text: string,
   start: number,
@@ -2556,27 +2630,81 @@ function replaceEditorRangeWithUndo(
   nextSelStart?: number,
   nextSelEnd?: number
 ): void {
-  elEditor.focus({ preventScroll: true });
-  elEditor.setSelectionRange(start, end);
-
-  let inserted = false;
-  try {
-    inserted = document.execCommand("insertText", false, text);
-  } catch (_) {
-    inserted = false;
+  if (!document.getElementById("find-replace-bar")?.contains(document.activeElement)) {
+    elEditor.focus({ preventScroll: true });
   }
-
-  if (!inserted) {
-    elEditor.setRangeText(text, start, end, "end");
-  }
-
+  ensureActiveHistory();
+  lastSelection = currentSelection();
+  elEditor.setRangeText(text, start, end, "end");
   if (nextSelStart !== undefined && nextSelEnd !== undefined) {
     elEditor.setSelectionRange(nextSelStart, nextSelEnd);
   }
+  recordEdit(elEditor.value);
+  afterEditorChange();
+}
 
-  markDirty(true);
-  updateLineNumbersAndStats();
-  scheduleCompile();
+/** ファイルを開いていないときの最初の入力でも、取り消せるように無題のタブを先に用意する */
+function ensureActiveHistory(): void {
+  if (!editorTabBar) return;
+  let tab = editorTabBar.getActiveTab();
+  if (!tab) tab = adoptUntitledDocument();
+  tab.history ??= new EditHistory();
+}
+
+function applyHistory(direction: "undo" | "redo"): void {
+  const step: HistoryStep | null = editorTabBar?.getActiveTab()?.history?.[direction]() ?? null;
+  if (!step) return;
+  elEditor.setRangeText(step.text, step.start, step.end, "end");
+  elEditor.setSelectionRange(step.selection.start, step.selection.end);
+  recordedValue = elEditor.value;
+  lastSelection = currentSelection();
+  scrollEditorIntoView(step.selection.end);
+  afterEditorChange();
+}
+
+/** 指定位置が画面の外にあるときだけスクロールする */
+function scrollEditorIntoView(offset: number): void {
+  const top = elEditor.scrollTop;
+  scrollEditorToOffset(elEditor, offset);
+  if (Math.abs(elEditor.scrollTop - top) < elEditor.clientHeight * 0.35) elEditor.scrollTop = top;
+}
+
+/** メニューの「元に戻す」「やり直す」: 本文以外の入力欄では、その欄の履歴を使う */
+function undoOrRedoFromMenu(direction: "undo" | "redo"): void {
+  const focused = document.activeElement;
+  const isOtherField =
+    focused !== elEditor && (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement);
+  if (isOtherField) document.execCommand(direction);
+  else if (!isModalOpen()) applyHistory(direction);
+}
+
+/** 表示中でないタブにも挿入できるようにする（画像の保存を待つ間にタブを切り替えた場合など） */
+function insertTextIntoTab(tabId: string, text: string, position: number): void {
+  const tab = editorTabBar?.getTab(tabId);
+  if (!tab || !editorTabBar) return;
+  if (editorTabBar.getActiveTab()?.id === tab.id) {
+    insertRawTextAtCursor(text);
+    return;
+  }
+  const at = Math.min(position, tab.content.length);
+  const next = tab.content.slice(0, at) + text + tab.content.slice(at);
+  const cursor = { start: at + text.length, end: at + text.length };
+  (tab.history ??= new EditHistory()).record(tab.content, next, { start: at, end: at }, cursor);
+  tab.content = next;
+  tab.selectionStart = tab.selectionEnd = cursor.start;
+  editorTabBar.setTabDirty(true, tab.id);
+  scheduleBackupAndSession();
+}
+
+function toHalfWidth(text: string): string {
+  return text.normalize("NFKC").trim();
+}
+
+/** 行の先頭へ移動し、移動先がわかるように行を一時的に強調する */
+function goToLine(line: number): void {
+  const { start, end } = jumpToLine(elEditor, line);
+  editorMarks.flash(start, end);
+  updateCursorPosIndicator();
 }
 
 async function gotoLineFlow(): Promise<void> {
@@ -2585,20 +2713,18 @@ async function gotoLineFlow(): Promise<void> {
   const input = await promptModal(
     "指定行へ移動",
     `移動先の行番号を入力してください (1 〜 ${totalLines}):`,
-    String(line)
+    String(line),
+    (value) => (/^[1-9]\d*$/.test(toHalfWidth(value)) ? null : `1 〜 ${totalLines} の数字を入力してください`)
   );
-  if (!input) return;
-  const parsed = parseInt(input, 10);
-  if (!Number.isNaN(parsed) && parsed >= 1) {
-    jumpToLine(elEditor, parsed);
-    updateCursorPosIndicator();
-  }
+  if (input) goToLine(Number(toHalfWidth(input)));
 }
 
 function insertSnippetAtCursor(snippetKey: string): void {
   const snippet = SNIPPETS[snippetKey];
   if (!snippet) return;
-  replaceEditorRangeWithUndo(snippet, elEditor.selectionStart, elEditor.selectionEnd);
+  const { selectionStart: start, selectionEnd: end, value } = elEditor;
+  const text = snippetKey === "math-inline" ? snippet : padBlockInsertion(value, start, end, snippet);
+  replaceEditorRangeWithUndo(text, start, end);
 }
 
 // ============================================================================
@@ -2670,14 +2796,52 @@ function bindEvents(): void {
   });
 
   // Editor typing & scroll sync
-  elEditor.addEventListener("input", () => {
-    followFrontmatterModeEdit();
-    markDirty(true);
-    updateLineNumbersAndStats();
-    scheduleCompile();
+  /** 変換を始める前の選択文字列（全角括弧で囲むため） */
+  let replacedSelection = { start: 0, text: "" };
+  const captureSelectedText = () => {
+    const { start, end } = currentSelection();
+    replacedSelection = { start, text: elEditor.value.slice(start, end) };
+  };
+  /** Esc の直後の Tab は、インデントではなく次の要素への移動に使う */
+  let tabLeavesEditor = false;
+
+  elEditor.addEventListener("beforeinput", (e) => {
+    if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
+      e.preventDefault();
+      applyHistory(e.inputType === "historyUndo" ? "undo" : "redo");
+      return;
+    }
+    if (e.isComposing) return;
+    ensureActiveHistory();
+    lastSelection = currentSelection();
+    captureSelectedText();
+  });
+  elEditor.addEventListener("compositionstart", () => {
+    ensureActiveHistory();
+    lastSelection = currentSelection();
+    captureSelectedText();
+  });
+  elEditor.addEventListener("compositionend", (e) => {
+    const { start, text } = replacedSelection;
+    // 変換の途中経過は履歴に残さず、確定した時点でまとめて 1 回の変更にする
+    recordEdit(elEditor.value, { typing: true });
+    wrapAfterComposition(elEditor, start, text, e.data, replaceEditorRangeWithUndo);
+  });
+  elEditor.addEventListener("input", (ev) => {
+    const e = ev as InputEvent;
+    if (!e.isComposing) {
+      recordEdit(elEditor.value, { typing: e.inputType?.startsWith("insertText") || e.inputType?.startsWith("deleteContent") });
+      if (e.inputType === "insertText" && e.data) {
+        const { start, text } = replacedSelection;
+        if (wrapAfterComposition(elEditor, start, text, e.data, replaceEditorRangeWithUndo)) return;
+      }
+    }
+    afterEditorChange();
   });
 
   elEditor.addEventListener("paste", (ev) => {
+    const tabId = editorTabBar?.getActiveTab()?.id ?? null;
+    const position = elEditor.selectionEnd;
     void handleClipboardImagePaste(ev, {
       savePastedImage: async (bytes, ext) => {
         const baseDir = getCurrentBaseDir();
@@ -2695,9 +2859,11 @@ function bindEvents(): void {
         return relPath;
       },
       insertText: (text) => {
-        replaceEditorRangeWithUndo(text, elEditor.selectionStart, elEditor.selectionEnd);
+        if (tabId) insertTextIntoTab(tabId, text, position);
+        else insertRawTextAtCursor(text);
       },
       onLog: setStatus,
+      onError: (err) => reportError("画像を貼り付けられませんでした", err),
     });
   });
 
@@ -2705,6 +2871,7 @@ function bindEvents(): void {
     elLineNumbers.scrollTop = elEditor.scrollTop;
     elEditorHighlight.scrollTop = elEditor.scrollTop;
     elEditorHighlight.scrollLeft = elEditor.scrollLeft;
+    editorMarks.syncScroll();
   });
 
   elEditor.addEventListener("keyup", updateCursorPosIndicator);
@@ -2712,7 +2879,20 @@ function bindEvents(): void {
   elEditor.addEventListener("select", updateCursorPosIndicator);
 
   elEditor.addEventListener("keydown", (e) => {
-    const mod = e.metaKey || e.ctrlKey;
+    // 変換中のキーは日本語入力に任せる
+    if (e.isComposing || e.keyCode === 229) return;
+    const mod = isModKey(e);
+    const leavesEditor = tabLeavesEditor;
+    if (e.key !== "Shift") tabLeavesEditor = e.key === "Escape";
+
+    if (mod && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z" || (k === "y" && !IS_MAC && !e.shiftKey)) {
+        e.preventDefault();
+        applyHistory(k === "y" || e.shiftKey ? "redo" : "undo");
+        return;
+      }
+    }
 
     if (mod && !e.shiftKey && !e.altKey) {
       const k = e.key.toLowerCase();
@@ -2738,7 +2918,7 @@ function bindEvents(): void {
       }
     }
 
-    if (mod && e.altKey && e.key.toLowerCase() === "f") {
+    if (mod && e.altKey && e.code === "KeyF") {
       e.preventDefault();
       findReplaceController?.openFind(true);
       return;
@@ -2772,17 +2952,20 @@ function bindEvents(): void {
     }
 
     // Tab / Shift+Tab: single-line & multi-line indent/outdent
-    if (e.key === "Tab" && !mod && !e.altKey) {
+    if (e.key === "Tab" && !mod && !e.altKey && !e.ctrlKey) {
+      if (leavesEditor) return;
       e.preventDefault();
-      indentOrOutdentSelection(elEditor, e.shiftKey, replaceEditorRangeWithUndo);
+      indentOrOutdentSelection(
+        elEditor,
+        e.shiftKey,
+        replaceEditorRangeWithUndo,
+        settingsController?.getSettings().tabSize
+      );
       return;
     }
 
-    // Smart Enter (IME-safe: ignore when composing or Safari WebKit keyCode 229)
+    // Smart Enter
     if (e.key === "Enter" && !e.shiftKey && !mod && !e.altKey) {
-      if (e.isComposing || e.keyCode === 229) {
-        return;
-      }
       if (handleSmartEnter(elEditor, replaceEditorRangeWithUndo)) {
         e.preventDefault();
       }
@@ -2790,7 +2973,7 @@ function bindEvents(): void {
     }
 
     // Wrap selected text with paired punctuation/brackets (`*`, `` ` ``, `(`, `[`, `「`, etc.)
-    if (!mod && !e.altKey && !e.isComposing && e.keyCode !== 229) {
+    if (!mod && !e.altKey && !e.ctrlKey) {
       if (wrapSelectionWithPair(elEditor, e.key, replaceEditorRangeWithUndo)) {
         e.preventDefault();
       }
@@ -2833,6 +3016,10 @@ function bindEvents(): void {
     setStatus(`資料テーマを「${selectedId}」に切り替えました`);
   });
 
+  // テーマ ID の欄での Enter で、意図せず適用・保存されないようにする
+  inputThemeId.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") e.preventDefault();
+  });
   modalThemeEditor.addEventListener("close", () => {
     void handleThemeEditorModalClose();
   });
@@ -2942,13 +3129,13 @@ async function openFolderFlow(): Promise<void> {
 
 async function insertImageFlow(): Promise<void> {
   try {
-    const mdImageTag = await invoke<string | null>("pick_image_file", {
+    const imagePath = await invoke<string | null>("pick_image_file", {
       workspacePath: state.workspacePath,
       currentFilePath: state.currentFilePath || null,
     });
-    if (mdImageTag) {
-      insertRawTextAtCursor(`\n${mdImageTag}\n`);
-      setStatus(`画像を挿入しました (Base64自動埋め込み対象)`);
+    if (imagePath) {
+      insertRawTextAtCursor(`\n${imageMarkdown(imagePath)}\n`);
+      setStatus(`画像を挿入しました: ${imagePath}`);
     }
   } catch (err) {
     reportError("画像を挿入できませんでした", err);
@@ -2963,44 +3150,48 @@ function isImagePath(p: string): boolean {
   return /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(p);
 }
 
+async function handleDroppedPaths(paths: string[]): Promise<void> {
+  const images = paths.filter(isImagePath);
+  if (images.length > 0) {
+    const baseDir = getCurrentBaseDir()?.replace(/\\/g, "/");
+    const tags = images.map((path) => {
+      const normalized = path.replace(/\\/g, "/");
+      const inside = baseDir && normalized.startsWith(baseDir + "/");
+      return imageMarkdown(inside ? normalized.slice(baseDir.length + 1) : normalized);
+    });
+    insertRawTextAtCursor(`\n${tags.join("\n\n")}\n`);
+    setStatus(`ドロップされた画像を挿入しました: ${images.length} 件`);
+  }
+
+  for (const path of paths.filter((p) => !isImagePath(p))) {
+    try {
+      const info = await invoke<DroppedPathInfo>("inspect_dropped_path", { path });
+      if (info.is_dir) {
+        // 作業フォルダは 1 つなので、フォルダを開いたら残りは扱わない
+        await switchWorkspace(info.workspace_path);
+        return;
+      }
+      if (!info.file_path || !info.file_name) continue;
+      if (!/\.(md|markdown)$/i.test(info.file_name)) {
+        throw new Error(
+          `「${info.file_name}」には対応していません。Markdown（.md / .markdown）・画像・フォルダをドロップしてください`
+        );
+      }
+      if (!isInsideWorkspace(info.file_path) && !editorTabBar?.findTabByPath(info.file_path)) {
+        if (!(await switchWorkspace(info.workspace_path, { autoOpen: false }))) return;
+      }
+      await openFile(info.file_path, info.file_name);
+    } catch (err) {
+      reportError("ドロップしたファイルを開けませんでした", err);
+    }
+  }
+}
+
 async function setupNativeDragDrop(): Promise<void> {
   try {
-    await getCurrentWebview().onDragDropEvent(async (event) => {
-      if (event.payload.type === "drop" && event.payload.paths.length > 0) {
-        const droppedPath = event.payload.paths[0];
-        if (isImagePath(droppedPath)) {
-          const normalized = droppedPath.replace(/\\/g, "/");
-          const fileName = normalized.split("/").pop() || "image";
-          const stem = fileName.replace(/\.[^.]+$/, "");
-          const baseDir = getCurrentBaseDir()?.replace(/\\/g, "/");
-          const relPath =
-            baseDir && normalized.startsWith(baseDir + "/")
-              ? normalized.substring(baseDir.length + 1)
-              : normalized;
-          insertRawTextAtCursor(`\n![${stem}](${relPath})\n`);
-          setStatus(`ドロップされた画像を挿入しました: ${fileName}`);
-          return;
-        }
-
-        try {
-          const info = await invoke<DroppedPathInfo>("inspect_dropped_path", {
-            path: droppedPath,
-          });
-          if (info.is_dir) {
-            await switchWorkspace(info.workspace_path);
-          } else if (info.file_path && info.file_name) {
-            if (!/\.(md|markdown)$/i.test(info.file_name)) {
-              throw new Error(`「${info.file_name}」には対応していません。Markdown（.md / .markdown）・画像・フォルダをドロップしてください`);
-            }
-            if (!isInsideWorkspace(info.file_path)) {
-              if (!(await switchWorkspace(info.workspace_path, { autoOpen: false }))) return;
-            }
-            await openFile(info.file_path, info.file_name);
-          }
-        } catch (err) {
-          reportError("ドロップしたファイルを開けませんでした", err);
-        }
-      }
+    await getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type !== "drop" || isModalOpen()) return;
+      void handleDroppedPaths(event.payload.paths);
     });
   } catch (_) {
     // Ignore if running outside Tauri webview
@@ -3118,6 +3309,7 @@ function setupPaneLayoutAndResizers(): void {
   // Cmd/Ctrl + Shift + O (Outline), Cmd/Ctrl + W (Close Active Tab),
   // Ctrl + Tab / Ctrl + Shift + Tab / Cmd+Alt+Arrow / Ctrl+PageUp/Down (Switch Tabs)
   window.addEventListener("keydown", (e) => {
+    if (isModalOpen() || e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
       if (editorTabBar && editorTabBar.getTabs().length > 1) {
         e.preventDefault();
@@ -3149,19 +3341,19 @@ function setupPaneLayoutAndResizers(): void {
         return;
       }
     }
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey) {
+    if (isModKey(e) && e.shiftKey && !e.altKey) {
       if (e.key.toLowerCase() === "o") {
         e.preventDefault();
         outlineQuickJump?.open();
         return;
       }
     }
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+    if (isModKey(e) && !e.shiftKey && !e.altKey) {
       const key = e.key.toLowerCase();
       if (key === "b") {
         e.preventDefault();
         toggleSidebarVisibility();
-      } else if (e.key === "\\") {
+      } else if (e.key === "\\" || e.key === "¥" || e.code === "IntlYen") {
         e.preventDefault();
         togglePreviewVisibility();
       } else if (e.key === ",") {
@@ -3365,6 +3557,11 @@ async function setupNativeMenuListener(): Promise<void> {
   try {
     await listen<MenuActionPayload>("menu-action", (event) => {
       const { action, path } = event.payload;
+      if (action === "edit:undo" || action === "edit:redo") {
+        undoOrRedoFromMenu(action === "edit:undo" ? "undo" : "redo");
+        return;
+      }
+      if (isModalOpen()) return;
       // ネイティブメニューの操作ではページ内クリックが起きず、ポップオーバーが自動で閉じないため
       if (exportMenu?.matches(":popover-open")) exportMenu.hidePopover();
       switch (action) {
@@ -3781,8 +3978,7 @@ async function initApp(): Promise<void> {
     getMarkdown: () => elEditor.value,
     getCurrentLine: () => getCursorLineCol(elEditor).line,
     onSelectHeading: (heading) => {
-      jumpToLine(elEditor, heading.line);
-      updateCursorPosIndicator();
+      goToLine(heading.line);
       editorPreviewSync?.syncNow({ smooth: true });
     },
     onStatus: setStatus,
@@ -3816,7 +4012,8 @@ async function initApp(): Promise<void> {
   findReplaceController = setupFindReplaceBar(
     elEditor,
     replaceEditorRangeWithUndo,
-    setStatus
+    setStatus,
+    editorMarks
   );
   setupPaneLayoutAndResizers();
   setupExportMenu();

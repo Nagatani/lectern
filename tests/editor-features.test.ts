@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import {
   deleteSelectedLines,
   duplicateSelectedLines,
-  expandMatchReplacement,
+  buildSearchRegex,
+  padBlockInsertion,
+  replaceAllMatches,
+  wrapAfterComposition,
   getCursorLineCol,
   handleSmartEnter,
   indentOrOutdentSelection,
@@ -267,19 +270,54 @@ describe("editor-features: regression tests (empty first line & regex replacemen
     assert.equal(out.editor.value, "\nhello");
   });
 
-  it("expands regex capture groups when useRegex is true and preserves literals when false", () => {
-    assert.equal(
-      expandMatchReplacement("item-42", "(\\w+)-(\\d+)", "$2:$1", true, false),
-      "42:item"
-    );
-    assert.equal(
-      expandMatchReplacement("FOO-7", "(foo)-(\\d+)", "$2_$1", true, false),
-      "7_FOO"
-    );
-    assert.equal(
-      expandMatchReplacement("item-42", "item-42", "$2:$1", false, false),
-      "$2:$1"
-    );
+  it("replaces with capture groups, anchors and lookarounds; plain text stays literal", () => {
+    const run = (text: string, query: string, template: string, useRegex = true) => {
+      const regex = buildSearchRegex(query, { useRegex, caseSensitive: false });
+      assert.ok(regex);
+      return replaceAllMatches(text, regex, template, useRegex);
+    };
+    assert.equal(run("item-42 FOO-7", "(\\w+)-(\\d+)", "$2:$1").text, "42:item 7:FOO");
+    assert.equal(run("item-42", "item-42", "$2:$1", false).text, "$2:$1");
+    assert.deepEqual(run("第1章\n第2章", "(?<=第)\\d", "X"), { text: "第X章\n第X章", count: 2 });
+    assert.deepEqual(run("a\nb", "^", "> "), { text: "> a\n> b", count: 2 });
+    assert.equal(run("2026-12", "(?<y>\\d+)-(?<m>\\d+)", "$<m>/$<y> $& $$ $3").text, "12/2026 2026-12 $ $3");
+    assert.equal(buildSearchRegex("(", { useRegex: true, caseSensitive: true }), null);
+  });
+
+  it("wraps the selection after a full-width bracket arrives through the IME", () => {
+    const { editor, replaceRange } = createMockEditor("前「後", 2);
+    assert.ok(wrapAfterComposition(editor, 1, "語句", "「", replaceRange));
+    assert.equal(editor.value, "前「語句」後");
+    assert.equal(editor.value.slice(editor.selectionStart, editor.selectionEnd), "語句");
+    assert.ok(!wrapAfterComposition(editor, 1, "", "「", replaceRange));
+    assert.ok(!wrapAfterComposition(editor, 1, "x", "語", replaceRange));
+  });
+
+  it("keeps the item when Enter is pressed right after its marker", () => {
+    for (const [marker, next] of [["- ", "- "], ["1. ", "2. "], ["> ", "> "], ["- [ ] ", "- [ ] "]]) {
+      const { editor, replaceRange } = createMockEditor(`${marker}abc`, marker.length);
+      assert.ok(handleSmartEnter(editor, replaceRange));
+      assert.equal(editor.value, `${marker}\n${next}abc`);
+    }
+  });
+
+  it("indents and outdents by the configured width", () => {
+    const { editor, replaceRange } = createMockEditor("a\nb", 0, 3);
+    indentOrOutdentSelection(editor, false, replaceRange, 4);
+    assert.equal(editor.value, "    a\n    b");
+    indentOrOutdentSelection(editor, true, replaceRange, 4);
+    assert.equal(editor.value, "a\nb");
+  });
+
+  it("separates inserted blocks from the surrounding text with blank lines", () => {
+    const insert = (value: string, at: number) => {
+      const text = padBlockInsertion(value, at, at, "\nBLOCK\n");
+      return value.slice(0, at) + text + value.slice(at);
+    };
+    assert.equal(insert("前の文\n次の段落", 4), "前の文\n\nBLOCK\n\n次の段落");
+    assert.equal(insert("前\n\n\n\n次", 3), "前\n\nBLOCK\n\n次");
+    assert.equal(insert("", 0), "BLOCK\n");
+    assert.equal(insert("前", 1), "前\n\nBLOCK\n");
   });
 });
 
