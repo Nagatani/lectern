@@ -578,18 +578,13 @@ async fn pick_image_file(
     let picked = handle.path();
 
     // 基準ディレクトリの配下にある場合は相対パスに変換し、それ以外は絶対パスを返す
-    let rel_or_abs = if let Ok(rel) = picked.strip_prefix(base_dir) {
-        rel.to_string_lossy().replace('\\', "/")
-    } else {
-        picked.to_string_lossy().replace('\\', "/")
-    };
-
-    let stem = picked
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("画像");
-
-    Some(format!("![{}]({})", stem, rel_or_abs))
+    Some(
+        picked
+            .strip_prefix(base_dir)
+            .unwrap_or(picked)
+            .to_string_lossy()
+            .replace('\\', "/"),
+    )
 }
 
 #[tauri::command]
@@ -1333,9 +1328,16 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let del_line = MenuItemBuilder::with_id("edit:delete-line", "行を削除")
         .accelerator("CmdOrCtrl+Shift+K")
         .build(app)?;
+    // エディタの履歴はタブごとにフロントエンドが管理するため、OS 標準の項目は使わない
+    let undo = MenuItemBuilder::with_id("edit:undo", "元に戻す")
+        .accelerator("CmdOrCtrl+Z")
+        .build(app)?;
+    let redo = MenuItemBuilder::with_id("edit:redo", "やり直す")
+        .accelerator("CmdOrCtrl+Shift+Z")
+        .build(app)?;
     let edit_submenu = SubmenuBuilder::new(app, "編集")
-        .undo()
-        .redo()
+        .item(&undo)
+        .item(&redo)
         .separator()
         .cut()
         .copy()

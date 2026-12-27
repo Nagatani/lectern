@@ -12,6 +12,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 // Public Types
 // ============================================================================
 
+import type { EditHistory } from "./edit-history";
 import { SVG_FILE_MD } from "./icons.ts";
 
 export interface EditorTabDocument {
@@ -37,6 +38,8 @@ export interface EditorTabDocument {
   slideIndex: number;
   /** Saved preview vertical scroll offset for document preview mode. */
   previewScrollTop: number;
+  /** Undo history, created when the tab is first shown. */
+  history?: EditHistory;
 }
 
 export interface EditorTabSnapshot {
