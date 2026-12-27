@@ -189,6 +189,37 @@ pub fn file_mtime_ms(file_path: &Path) -> Option<u64> {
 /// 既存ファイルのパーミッションと拡張属性（macOS の Finder タグなど）を引き継ぎ、
 /// シンボリックリンクはリンク先を更新する。ハードリンクされたファイルは、リンクが切れないよう直接書き込む。
 pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
+    write_file(file_path, content.as_bytes())
+}
+
+/// 出力ファイル（HTML / PDF）を書き込む。読み取り専用のファイルやフォルダは置き換えない
+pub fn write_output_file(file_path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Ok(meta) = fs::metadata(file_path) {
+        let problem = if meta.is_dir() {
+            Some("同じ名前のフォルダがあります")
+        } else if meta.permissions().readonly() {
+            Some("読み取り専用のファイルです")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            return Err(format!(
+                "出力先に書き込めません ({}): {}",
+                file_path.display(),
+                problem
+            ));
+        }
+    }
+    write_file(file_path, content).map_err(|e| {
+        if cfg!(windows) && file_path.exists() {
+            format!("{e}（ほかのアプリで開いている場合は、閉じてからやり直してください）")
+        } else {
+            e
+        }
+    })
+}
+
+fn write_file(file_path: &Path, content: &[u8]) -> Result<(), String> {
     let target = match fs::symlink_metadata(file_path) {
         Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(file_path).map_err(|e| {
             format!(
@@ -234,7 +265,7 @@ pub fn write_file_utf8(file_path: &Path, content: &str) -> Result<(), String> {
     let write_result = (|| -> std::io::Result<()> {
         use std::io::Write;
         let mut file = fs::File::create(&temp_path)?;
-        file.write_all(content.as_bytes())?;
+        file.write_all(content)?;
         file.sync_all()?;
         if let Ok(existing) = fs::metadata(&target) {
             copy_extended_attributes(&target, &temp_path);
@@ -576,6 +607,30 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn output_is_not_written_over_folders_or_read_only_files() {
+        let tmp = std::env::temp_dir().join(format!("lectern_output_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("dir.pdf")).unwrap();
+        assert!(write_output_file(&tmp.join("dir.pdf"), b"x").is_err());
+
+        let file = tmp.join("a.pdf");
+        write_output_file(&file, b"old").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions.clone()).unwrap();
+        let err = write_output_file(&file, b"new").unwrap_err();
+        assert!(err.contains("読み取り専用"), "{err}");
+        assert_eq!(fs::read(&file).unwrap(), b"old");
+
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&file, permissions).unwrap();
+        write_output_file(&file, b"new").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

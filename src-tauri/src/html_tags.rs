@@ -17,21 +17,26 @@ fn tag_end(html: &str, start: usize) -> Option<usize> {
     html[start..].find('>').map(|i| start + i + 1)
 }
 
-/// `from` 以降の `<img ...>`（大文字小文字を問わない）の範囲
-fn next_img_tag(html: &str, from: usize) -> Option<Range<usize>> {
+/// `from` 以降の、名前が `names` のいずれか（小文字で指定）に一致する開始タグ
+fn next_tag<'n>(html: &str, from: usize, names: &[&'n str]) -> Option<(&'n str, Range<usize>)> {
     let bytes = html.as_bytes();
     let mut i = from;
     while let Some(rel) = html[i..].find('<') {
         let start = i + rel;
-        let name_end = start + 4;
-        let is_img = bytes
-            .get(start + 1..name_end)
-            .is_some_and(|name| name.eq_ignore_ascii_case(b"img"))
-            && bytes
-                .get(name_end)
-                .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'));
-        if is_img {
-            return Some(start..tag_end(html, start)?);
+        let name_end = start
+            + 1
+            + bytes[start + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-')
+                .count();
+        let is_tag = bytes
+            .get(name_end)
+            .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'));
+        if let Some(name) = names
+            .iter()
+            .find(|name| is_tag && html[start + 1..name_end].eq_ignore_ascii_case(name))
+        {
+            return Some((name, start..tag_end(html, start)?));
         }
         i = start + 1;
     }
@@ -93,33 +98,92 @@ fn attr_value(tag: &str, wanted: &str) -> Option<(Range<usize>, bool)> {
     None
 }
 
-/// HTML 中のすべての `<img>` の `src` の値を順に渡し、`Some` が返れば書き換える
-pub(crate) fn rewrite_img_srcs(html: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
+/// HTML 中の指定した要素・属性の値を順に渡し、`Some` が返れば書き換える。
+/// `targets` は（要素名, 属性名）を小文字で並べる。`f` には要素名・属性名・値を渡す
+pub(crate) fn rewrite_attrs(
+    html: &str,
+    targets: &[(&str, &str)],
+    f: &mut dyn FnMut(&str, &str, &str) -> Option<String>,
+) -> String {
+    let names: Vec<&str> = targets.iter().map(|(tag, _)| *tag).collect();
     let mut out = String::with_capacity(html.len());
     let mut copied = 0;
     let mut from = 0;
-    while let Some(tag) = next_img_tag(html, from) {
+    while let Some((name, tag)) = next_tag(html, from, &names) {
         from = tag.end;
-        let Some((value, quoted)) = attr_value(&html[tag.clone()], "src") else {
-            continue;
-        };
-        let value = tag.start + value.start..tag.start + value.end;
-        if let Some(new_value) = f(html[value.clone()].trim()) {
-            out.push_str(&html[copied..value.start]);
-            let quote = if quoted { "" } else { "\"" };
-            out.push_str(quote);
-            out.push_str(&new_value);
-            out.push_str(quote);
-            copied = value.end;
+        let mut found: Vec<_> = targets
+            .iter()
+            .filter(|(tag_name, _)| *tag_name == name)
+            .filter_map(|(_, attr)| {
+                attr_value(&html[tag.clone()], attr).map(|(v, quoted)| (v.start, v, quoted, *attr))
+            })
+            .collect();
+        found.sort_by_key(|(start, ..)| *start);
+        for (_, value, quoted, attr) in found {
+            let value = tag.start + value.start..tag.start + value.end;
+            if let Some(new_value) = f(name, attr, html[value.clone()].trim()) {
+                out.push_str(&html[copied..value.start]);
+                let quote = if quoted { "" } else { "\"" };
+                out.push_str(quote);
+                out.push_str(&new_value);
+                out.push_str(quote);
+                copied = value.end;
+            }
         }
     }
     out.push_str(&html[copied..]);
     out
 }
 
+/// HTML 中のすべての `<img>` の `src` の値を順に渡し、`Some` が返れば書き換える
+pub(crate) fn rewrite_img_srcs(html: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
+    rewrite_attrs(html, &[("img", "src")], &mut |_, _, value| f(value))
+}
+
+/// `srcset` の各候補の URL を順に渡し、`Some` が返れば書き換える
+pub(crate) fn rewrite_srcset(srcset: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
+    let mut candidates = Vec::new();
+    let mut rest = srcset;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if rest.is_empty() {
+            return candidates.join(", ");
+        }
+        let url_end = rest
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(rest.len());
+        let token = &rest[..url_end];
+        let url = token.trim_end_matches(',');
+        rest = &rest[url_end..];
+        let descriptor = if url.len() < token.len() {
+            ""
+        } else {
+            let end = rest.find(',').unwrap_or(rest.len());
+            let descriptor = rest[..end].trim();
+            rest = &rest[end..];
+            descriptor
+        };
+        let url = f(url).unwrap_or_else(|| url.to_string());
+        candidates.push(format!("{url} {descriptor}").trim_end().to_string());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewrites_every_srcset_candidate() {
+        let mut upper = |url: &str| Some(url.to_uppercase());
+        assert_eq!(
+            rewrite_srcset(" a.png 1x,b.png 2x , c,d.png , e.png", &mut upper),
+            "A.PNG 1x, B.PNG 2x, C,D.PNG, E.PNG"
+        );
+        assert_eq!(
+            rewrite_srcset("data:image/png;base64,AA== 2x", &mut |_| None),
+            "data:image/png;base64,AA== 2x"
+        );
+    }
 
     #[test]
     fn reads_img_src_however_it_is_written() {

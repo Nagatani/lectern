@@ -2,12 +2,13 @@
 //!
 //! - ローカル: CSS（テーマ・カスタム CSS・`style` 属性）の `url(...)` が指すローカルファイルを埋め込む
 //!   （`<img>` のローカル画像は `converter` 側で埋め込み済み）
-//! - リモート: `<img src="https://...">` と CSS の `url(https://...)` を取得して埋め込む（設定でオン/オフ）
+//! - リモート: 画像（`<img>`・`<picture>`・`poster` など）と CSS の `url(https://...)`・`@import` を取得して
+//!   埋め込む（設定でオン/オフ）。動画・音声は大きいため埋め込まず、外部参照が残ることを知らせる
 //!
 //! 走査・書き換えはネットワークに依存しない純粋な関数として実装し、取得処理だけを `fetch_remote_resources` に分離する。
 
 use crate::converter::percent_decode_path;
-use crate::html_tags::rewrite_img_srcs;
+use crate::html_tags::{rewrite_attrs, rewrite_srcset};
 use base64::Engine;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,70 +23,112 @@ const FETCH_CONCURRENCY: usize = 6;
 // 走査・書き換え
 // ---------------------------------------------------------------------------
 
-/// CSS テキスト中の `url(...)` の値を `f` で置き換える（`f` が `None` を返したものはそのまま）。
-/// 引用符は元の種類（`"` / `'` / `&quot;` / なし）を保つので、`style` 属性の中でも安全に使える
-pub fn rewrite_css_urls(css: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
+/// 出力 HTML からの参照の種類
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefKind {
+    /// 画像・フォント
+    Asset,
+    /// CSS の `@import`
+    Stylesheet,
+    /// 動画・音声・字幕（埋め込まない）
+    Media,
+}
+
+type RefRewriter<'a> = &'a mut dyn FnMut(RefKind, &str) -> Option<String>;
+
+/// CSS テキスト中の `url(...)` と `@import` の値を `f` で置き換える（`f` が `None` を返したものはそのまま）。
+/// 引用符は元の種類（`"` / `'` / `&quot;` / なし）を保つので、`style` 属性の中でも安全に使える。
+/// コメントと、`@import` 以外の文字列の中は対象外
+pub fn rewrite_css_refs(css: &str, f: RefRewriter) -> String {
+    let bytes = css.as_bytes();
+    let starts_with = |at: usize, word: &str| {
+        bytes
+            .get(at..at + word.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(word.as_bytes()))
+    };
     let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-
-    while let Some(idx) = find_css_url_start(rest) {
-        let open_end = idx + "url(".len();
-        out.push_str(&rest[..open_end]);
-        let after = &rest[open_end..];
-
-        let leading_ws = after.len() - after.trim_start().len();
-        let inner = &after[leading_ws..];
-        let quote = ["&quot;", "\"", "'"]
-            .into_iter()
-            .find(|q| inner.starts_with(q))
-            .unwrap_or("");
-        let value_start = leading_ws + quote.len();
-        let value_end_rel = if quote.is_empty() {
-            after[value_start..].find(')')
+    let mut copied = 0;
+    let mut in_import = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let kind = if in_import {
+            RefKind::Stylesheet
         } else {
-            after[value_start..].find(quote)
+            RefKind::Asset
         };
-        let Some(value_end_rel) = value_end_rel else {
-            out.push_str(after);
-            return out;
-        };
-        let value_end = value_start + value_end_rel;
-        let value = &after[value_start..value_end];
-
-        match f(value.trim()) {
-            Some(new_value) => {
-                out.push_str(quote);
-                out.push_str(&new_value);
-                out.push_str(quote);
+        let after_ident = i > 0
+            && (bytes[i - 1].is_ascii_alphanumeric()
+                || matches!(bytes[i - 1], b'-' | b'_')
+                || !bytes[i - 1].is_ascii());
+        // 値の範囲と、その後に読み進める位置
+        let found = match bytes[i] {
+            b'/' if starts_with(i, "/*") => {
+                i = css[i + 2..].find("*/").map_or(css.len(), |n| i + 2 + n + 2);
+                continue;
             }
-            None => out.push_str(&after[..value_end + quote.len()]),
+            b';' | b'{' | b'}' => {
+                in_import = false;
+                None
+            }
+            b'@' if starts_with(i, "@import") => {
+                in_import = true;
+                i += "@import".len();
+                continue;
+            }
+            quote @ (b'"' | b'\'') => {
+                let end = string_end(bytes, i + 1, quote);
+                if in_import {
+                    Some((i + 1..end, end + 1))
+                } else {
+                    i = end + 1;
+                    continue;
+                }
+            }
+            b'u' | b'U' if !after_ident && starts_with(i, "url(") => {
+                let open_end = i + "url(".len();
+                let inner = css[open_end..].trim_start();
+                let start = css.len() - inner.len();
+                let quote = ["&quot;", "\"", "'"]
+                    .into_iter()
+                    .find(|q| inner.starts_with(q))
+                    .unwrap_or("");
+                let start = start + quote.len();
+                let terminator = if quote.is_empty() { ")" } else { quote };
+                let Some(len) = css[start..].find(terminator) else {
+                    break;
+                };
+                Some((start..start + len, start + len + terminator.len()))
+            }
+            _ => None,
+        };
+        let Some((value, next)) = found else {
+            i += 1;
+            continue;
+        };
+        if let Some(new_value) = f(kind, css[value.clone()].trim()) {
+            out.push_str(&css[copied..value.start]);
+            out.push_str(&new_value);
+            copied = value.end;
         }
-        rest = &after[value_end + quote.len()..];
+        // 1 つの @import が参照するのは最初の値だけ（後ろは layer() や supports()）
+        in_import = false;
+        i = next;
     }
-
-    out.push_str(rest);
+    out.push_str(&css[copied..]);
     out
 }
 
-/// `url(` の開始位置（`myurl(` のような識別子の一部は除く）
-fn find_css_url_start(s: &str) -> Option<usize> {
-    let mut offset = 0;
-    while let Some(rel) = s[offset..].find("url(") {
-        let idx = offset + rel;
-        let is_ident_part = s[..idx]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if !is_ident_part {
-            return Some(idx);
-        }
-        offset = idx + "url(".len();
+/// CSS の文字列の終わり（閉じる引用符か、閉じていないときは改行）の位置
+fn string_end(bytes: &[u8], from: usize, quote: u8) -> usize {
+    let mut i = from;
+    while i < bytes.len() && bytes[i] != quote && bytes[i] != b'\n' {
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
     }
-    None
+    i.min(bytes.len())
 }
 
 /// HTML 中の `style="..."` / `style='...'` 属性値に含まれる CSS `url(...)` を書き換える
-pub fn rewrite_style_attr_urls(html: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
+pub fn rewrite_style_attr_urls(html: &str, f: RefRewriter) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
 
@@ -102,11 +145,7 @@ pub fn rewrite_style_attr_urls(html: &str, f: &mut dyn FnMut(&str) -> Option<Str
         };
         out.push_str(&rest[..value_start]);
         let value = &rest[value_start..value_start + value_len];
-        if value.contains("url(") {
-            out.push_str(&rewrite_css_urls(value, f));
-        } else {
-            out.push_str(value);
-        }
+        out.push_str(&rewrite_css_refs(value, f));
         rest = &rest[value_start + value_len..];
     }
 
@@ -132,7 +171,7 @@ fn find_attr(s: &str, pattern: &str) -> Option<usize> {
 }
 
 /// HTML 中の `<style>...</style>` の中身に含まれる CSS `url(...)` を書き換える
-fn rewrite_style_block_urls(html: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
+fn rewrite_style_block_urls(html: &str, f: RefRewriter) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
 
@@ -145,7 +184,7 @@ fn rewrite_style_block_urls(html: &str, f: &mut dyn FnMut(&str) -> Option<String
             break;
         };
         out.push_str(&rest[..content_start]);
-        out.push_str(&rewrite_css_urls(
+        out.push_str(&rewrite_css_refs(
             &rest[content_start..content_start + content_len],
             f,
         ));
@@ -156,9 +195,46 @@ fn rewrite_style_block_urls(html: &str, f: &mut dyn FnMut(&str) -> Option<String
     out
 }
 
-/// 出力 HTML 全体（`<img>`・`<style>`・`style` 属性）の画像・フォント参照を `f` で書き換える
-fn rewrite_all_resource_refs(html: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
-    let html = rewrite_img_srcs(html, f);
+/// 画像・動画などを参照する属性
+const RESOURCE_ATTRS: [(&str, &str); 14] = [
+    ("img", "src"),
+    ("img", "srcset"),
+    ("source", "srcset"),
+    ("source", "src"),
+    ("image", "href"),
+    ("image", "xlink:href"),
+    ("feimage", "href"),
+    ("feimage", "xlink:href"),
+    ("input", "src"),
+    ("video", "poster"),
+    ("video", "src"),
+    ("audio", "src"),
+    ("track", "src"),
+    ("table", "background"),
+];
+
+/// HTML の属性からの参照を `f` で書き換える
+fn rewrite_attr_refs(html: &str, f: RefRewriter) -> String {
+    rewrite_attrs(html, &RESOURCE_ATTRS, &mut |tag, attr, value| {
+        if attr == "srcset" {
+            let new_value = rewrite_srcset(value, &mut |url| f(RefKind::Asset, url));
+            return (new_value != value).then_some(new_value);
+        }
+        let is_media = attr == "src" && matches!(tag, "source" | "video" | "audio" | "track");
+        f(
+            if is_media {
+                RefKind::Media
+            } else {
+                RefKind::Asset
+            },
+            value,
+        )
+    })
+}
+
+/// 出力 HTML 全体（属性・`<style>`・`style` 属性）の外部ファイルへの参照を `f` で書き換える
+fn rewrite_all_resource_refs(html: &str, f: RefRewriter) -> String {
+    let html = rewrite_attr_refs(html, f);
     let html = rewrite_style_block_urls(&html, f);
     rewrite_style_attr_urls(&html, f)
 }
@@ -168,25 +244,31 @@ fn is_remote_url(value: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
-/// 出力 HTML から埋め込み対象の http(s) URL を出現順・重複なしで集める（値は HTML 上の表記のまま）
-pub fn collect_remote_urls(html: &str) -> Vec<String> {
+/// 参照の種類と、HTML 上の表記のままの URL
+pub type RemoteRef = (RefKind, String);
+
+/// 出力 HTML から http(s) の参照を出現順・重複なしで集める
+pub fn collect_remote_refs(html: &str) -> Vec<RemoteRef> {
     let mut seen = HashSet::new();
-    let mut urls = Vec::new();
-    rewrite_all_resource_refs(html, &mut |value| {
-        if is_remote_url(value) && seen.insert(value.to_string()) {
-            urls.push(value.to_string());
+    let mut refs = Vec::new();
+    rewrite_all_resource_refs(html, &mut |kind, value| {
+        let found = (kind, value.to_string());
+        if is_remote_url(value) && seen.insert(found.clone()) {
+            refs.push(found);
         }
         None
     });
-    urls
+    refs
 }
 
-/// `collect_remote_urls` の URL → Data URI の対応表に従って出力 HTML を書き換える
-pub fn apply_remote_data_uris(html: &str, data_uris: &HashMap<String, String>) -> String {
+/// `collect_remote_refs` の参照 → Data URI の対応表に従って出力 HTML を書き換える
+pub fn apply_remote_data_uris(html: &str, data_uris: &HashMap<RemoteRef, String>) -> String {
     if data_uris.is_empty() {
         return html.to_string();
     }
-    rewrite_all_resource_refs(html, &mut |value| data_uris.get(value).cloned())
+    rewrite_all_resource_refs(html, &mut |kind, value| {
+        data_uris.get(&(kind, value.to_string())).cloned()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -258,20 +340,23 @@ fn local_resource_data_uri(value: &str, base_dir: Option<&Path>) -> Option<Strin
 
 /// CSS テキスト中の `url()` が指すローカルの画像・フォントを Data URI に埋め込む
 pub fn embed_local_css_urls(css: &str, base_dir: Option<&Path>) -> String {
-    if !css.contains("url(") {
-        return css.to_string();
-    }
-    rewrite_css_urls(css, &mut |value| local_resource_data_uri(value, base_dir))
+    rewrite_css_refs(css, &mut |kind, value| {
+        (kind == RefKind::Asset)
+            .then(|| local_resource_data_uri(value, base_dir))
+            .flatten()
+    })
 }
 
-/// HTML の `style` 属性中の `url()` が指すローカルの画像・フォントを Data URI に埋め込む
-pub fn embed_local_style_attr_urls(html: &str, base_dir: Option<&Path>) -> String {
-    if !html.contains("url(") {
-        return html.to_string();
-    }
-    rewrite_style_attr_urls(html, &mut |value| {
-        local_resource_data_uri(&html_unescape(value), base_dir)
-    })
+/// HTML の `style` 属性中の `url()` や `srcset` などが指すローカルの画像・フォントを Data URI に埋め込む
+/// （`<img src>` は `converter` 側で埋め込み済み）
+pub fn embed_local_html_refs(html: &str, base_dir: Option<&Path>) -> String {
+    let mut embed = |kind: RefKind, value: &str| {
+        (kind == RefKind::Asset)
+            .then(|| local_resource_data_uri(&html_unescape(value), base_dir))
+            .flatten()
+    };
+    let html = rewrite_attr_refs(html, &mut embed);
+    rewrite_style_attr_urls(&html, &mut embed)
 }
 
 // ---------------------------------------------------------------------------
@@ -353,13 +438,71 @@ fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
 /// リモートリソースの取得結果
 #[derive(Debug, Default)]
 pub struct RemoteFetchOutcome {
-    /// HTML 上の表記 → Data URI
-    pub data_uris: HashMap<String, String>,
+    /// HTML 上の参照 → Data URI
+    pub data_uris: HashMap<RemoteRef, String>,
     /// 取得・埋め込みできなかった URL（取得先の表記）
     pub failed: Vec<String>,
 }
 
-async fn fetch_one(client: &reqwest::Client, url: &str) -> Result<String, String> {
+/// `@import` した CSS の中の `@import` をたどる深さの上限
+const MAX_IMPORT_DEPTH: usize = 3;
+
+/// 取得した CSS の中の参照を、CSS の場所を基準にした絶対 URL に直す
+fn absolutize_css_refs(css: &str, css_url: &str) -> String {
+    let Ok(base) = reqwest::Url::parse(css_url) else {
+        return css.to_string();
+    };
+    rewrite_css_refs(css, &mut |_, value| {
+        let is_local_ref = value.is_empty()
+            || value.starts_with('#')
+            || value
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        (!is_local_ref)
+            .then(|| base.join(value).ok().map(|url| url.to_string()))
+            .flatten()
+    })
+}
+
+/// （Data URI, その中で埋め込めなかった URL）を返す取得処理。CSS は `@import` で再帰するため `Box` に入れる
+type FetchFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(String, Vec<String>), String>> + Send + 'a>,
+>;
+
+/// CSS を取得し、その中の画像・フォント・`@import` も埋め込んだ Data URI にする
+fn fetch_stylesheet<'a>(
+    client: &'a reqwest::Client,
+    url: &'a str,
+    depth: usize,
+) -> FetchFuture<'a> {
+    Box::pin(async move {
+        let (content_type, bytes, final_url) = fetch_bytes(client, url).await?;
+        if !content_type.is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/css")) {
+            return Err("CSS ではありません".to_string());
+        }
+        let css = absolutize_css_refs(&String::from_utf8_lossy(&bytes), &final_url);
+        let mut seen = HashSet::new();
+        let mut refs = Vec::new();
+        rewrite_css_refs(&css, &mut |kind, value| {
+            let found = (kind, value.to_string());
+            if is_remote_url(value) && seen.insert(found.clone()) {
+                refs.push(found);
+            }
+            None
+        });
+        let outcome = fetch_refs(client, refs, depth + 1).await;
+        let css = rewrite_css_refs(&css, &mut |kind, value| {
+            outcome.data_uris.get(&(kind, value.to_string())).cloned()
+        });
+        Ok((to_data_uri("text/css", css.as_bytes()), outcome.failed))
+    })
+}
+
+/// (Content-Type, 本体, リダイレクト後の URL)
+async fn fetch_bytes(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<(Option<String>, Vec<u8>, String), String> {
     let response = client.get(url).send().await.map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status()));
@@ -375,19 +518,40 @@ async fn fetch_one(client: &reqwest::Client, url: &str) -> Result<String, String
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+    let final_url = response.url().to_string();
     let bytes = response.bytes().await.map_err(|e| e.to_string())?;
     if bytes.len() > MAX_REMOTE_BYTES {
         return Err("サイズが大きすぎます".to_string());
     }
-    let mime = embeddable_mime(content_type.as_deref(), url, &bytes)
-        .ok_or_else(|| "画像・フォントではありません".to_string())?;
-    Ok(to_data_uri(&mime, &bytes))
+    Ok((content_type, bytes.to_vec(), final_url))
 }
 
-/// `collect_remote_urls` で集めた URL を取得し、Data URI の対応表を作る
-pub async fn fetch_remote_resources(urls: Vec<String>) -> RemoteFetchOutcome {
+/// 1 つの参照を取得する。戻り値は（Data URI, その中で埋め込めなかった URL）
+async fn fetch_one(
+    client: &reqwest::Client,
+    kind: RefKind,
+    url: &str,
+    depth: usize,
+) -> Result<(String, Vec<String>), String> {
+    match kind {
+        RefKind::Media => Err("動画・音声は埋め込みません".to_string()),
+        RefKind::Stylesheet if depth >= MAX_IMPORT_DEPTH => {
+            Err("@import の入れ子が深すぎます".to_string())
+        }
+        RefKind::Stylesheet => fetch_stylesheet(client, url, depth).await,
+        RefKind::Asset => {
+            let (content_type, bytes, _) = fetch_bytes(client, url).await?;
+            let mime = embeddable_mime(content_type.as_deref(), url, &bytes)
+                .ok_or_else(|| "画像・フォントではありません".to_string())?;
+            Ok((to_data_uri(&mime, &bytes), Vec::new()))
+        }
+    }
+}
+
+/// `collect_remote_refs` で集めた参照を取得し、Data URI の対応表を作る
+pub async fn fetch_remote_resources(refs: Vec<RemoteRef>) -> RemoteFetchOutcome {
     let mut outcome = RemoteFetchOutcome::default();
-    if urls.is_empty() {
+    if refs.is_empty() {
         return outcome;
     }
 
@@ -406,43 +570,55 @@ pub async fn fetch_remote_resources(urls: Vec<String>) -> RemoteFetchOutcome {
     {
         Ok(client) => client,
         Err(_) => {
-            outcome.failed = urls;
+            outcome.failed = refs
+                .into_iter()
+                .map(|(_, url)| html_unescape(&url))
+                .collect();
             return outcome;
         }
     };
+    fetch_refs(&client, refs, 0).await
+}
 
-    for chunk in urls.chunks(FETCH_CONCURRENCY) {
+async fn fetch_refs(
+    client: &reqwest::Client,
+    refs: Vec<RemoteRef>,
+    depth: usize,
+) -> RemoteFetchOutcome {
+    let mut outcome = RemoteFetchOutcome::default();
+
+    for chunk in refs.chunks(FETCH_CONCURRENCY) {
         let handles: Vec<_> = chunk
             .iter()
-            .map(|raw| {
+            .map(|(kind, raw)| {
                 let client = client.clone();
-                let raw = raw.clone();
-                tauri::async_runtime::spawn(async move {
-                    let result = fetch_one(&client, &html_unescape(&raw)).await;
-                    (raw, result)
-                })
+                let (kind, url) = (*kind, html_unescape(raw));
+                tauri::async_runtime::spawn(
+                    async move { fetch_one(&client, kind, &url, depth).await },
+                )
             })
             .collect();
-        for (handle, raw) in handles.into_iter().zip(chunk) {
+        for (handle, found) in handles.into_iter().zip(chunk) {
             match handle.await {
-                Ok((raw, Ok(data_uri))) => {
-                    outcome.data_uris.insert(raw, data_uri);
+                Ok(Ok((data_uri, nested_failures))) => {
+                    outcome.data_uris.insert(found.clone(), data_uri);
+                    outcome.failed.extend(nested_failures);
                 }
-                Ok((raw, Err(_))) => outcome.failed.push(html_unescape(&raw)),
-                Err(_) => outcome.failed.push(html_unescape(raw)),
+                _ => outcome.failed.push(html_unescape(&found.1)),
             }
         }
     }
+    outcome.failed.dedup();
     outcome
 }
 
-/// 出力 HTML 内の http(s) の画像・フォントを取得して埋め込む。戻り値は（書き換え後の HTML, 失敗した URL）
+/// 出力 HTML 内の http(s) の参照を取得して埋め込む。戻り値は（書き換え後の HTML, 外部参照のまま残った URL）
 pub async fn embed_remote_resources(html: String) -> (String, Vec<String>) {
-    let urls = collect_remote_urls(&html);
-    if urls.is_empty() {
+    let refs = collect_remote_refs(&html);
+    if refs.is_empty() {
         return (html, Vec::new());
     }
-    let outcome = fetch_remote_resources(urls).await;
+    let outcome = fetch_remote_resources(refs).await;
     (
         apply_remote_data_uris(&html, &outcome.data_uris),
         outcome.failed,
@@ -456,17 +632,17 @@ mod tests {
     #[test]
     fn css_url_rewrite_keeps_quote_style_and_skips_identifiers() {
         let css = r#"a{background:url("a.png")} b{background:url( 'b.png' )} c{background:url(c.png)} d{x:myurl(d.png)}"#;
-        let out = rewrite_css_urls(css, &mut |v| Some(format!("X-{v}")));
+        let out = rewrite_css_refs(css, &mut |_, v| Some(format!("X-{v}")));
         assert_eq!(
             out,
-            r#"a{background:url("X-a.png")} b{background:url('X-b.png' )} c{background:url(X-c.png)} d{x:myurl(d.png)}"#
+            r#"a{background:url("X-a.png")} b{background:url( 'X-b.png' )} c{background:url(X-c.png)} d{x:myurl(d.png)}"#
         );
     }
 
     #[test]
     fn css_url_rewrite_leaves_unmatched_values_untouched() {
         let css = "a{background:url( \"keep.png\" )}";
-        assert_eq!(rewrite_css_urls(css, &mut |_| None), css);
+        assert_eq!(rewrite_css_refs(css, &mut |_, _| None), css);
     }
 
     #[test]
@@ -480,13 +656,53 @@ mod tests {
             r#"<pre><code>background: url(https://example.com/in-code.png)</code></pre>"#,
             r#"<a href="https://example.com/page">link</a>"#,
         );
+        let urls: Vec<_> = collect_remote_refs(html).into_iter().map(|r| r.1).collect();
         assert_eq!(
-            collect_remote_urls(html),
+            urls,
             vec![
                 "https://example.com/a.png?x=1&amp;y=2",
                 "https://example.com/bg.jpg",
                 "https://example.com/c.webp",
             ]
+        );
+    }
+
+    #[test]
+    fn finds_every_kind_of_external_reference() {
+        let html = concat!(
+            r#"<style>/* url(https://e.com/comment.png) */ @import "https://e.com/a.css" screen;"#,
+            r#"@IMPORT URL(https://e.com/b.css) layer(x); a::before{content:"url(https://e.com/str.png)"}"#,
+            r#"b{background:URL('https://e.com/upper.png')}</style>"#,
+            r#"<picture><source srcset="https://e.com/1.webp 1x, https://e.com/2.webp 2x"><img src="x.png"></picture>"#,
+            r#"<video poster="https://e.com/p.jpg" src="https://e.com/v.mp4"></video>"#,
+            r#"<svg><image xlink:href="https://e.com/i.png"/></svg>"#,
+        );
+        let refs: Vec<_> = collect_remote_refs(html)
+            .into_iter()
+            .map(|(kind, url)| (kind, url.replace("https://e.com/", "")))
+            .collect();
+        let expected = [
+            (RefKind::Asset, "1.webp"),
+            (RefKind::Asset, "2.webp"),
+            (RefKind::Asset, "p.jpg"),
+            (RefKind::Media, "v.mp4"),
+            (RefKind::Asset, "i.png"),
+            (RefKind::Stylesheet, "a.css"),
+            (RefKind::Stylesheet, "b.css"),
+            (RefKind::Asset, "upper.png"),
+        ]
+        .map(|(kind, url)| (kind, url.to_string()));
+        assert_eq!(refs, expected);
+    }
+
+    #[test]
+    fn urls_in_a_fetched_stylesheet_are_relative_to_it() {
+        assert_eq!(
+            absolutize_css_refs(
+                r#"@import "b.css"; @font-face{src:url(../f/a.woff2),url(data:font/woff2;base64,AA)}"#,
+                "https://e.com/css/a.css?v=1"
+            ),
+            r#"@import "https://e.com/css/b.css"; @font-face{src:url(https://e.com/f/a.woff2),url(data:font/woff2;base64,AA)}"#
         );
     }
 
@@ -500,7 +716,7 @@ mod tests {
         );
         let mut map = HashMap::new();
         map.insert(
-            "https://example.com/a.png".to_string(),
+            (RefKind::Asset, "https://example.com/a.png".to_string()),
             "data:image/png;base64,AAAA".to_string(),
         );
         assert_eq!(
@@ -534,7 +750,7 @@ mod tests {
         assert!(out.contains("url(missing.png)"));
 
         let html = r#"<div style="background-image:url(&quot;img/bg.png&quot;)"></div>"#;
-        let out = embed_local_style_attr_urls(html, Some(&tmp));
+        let out = embed_local_html_refs(html, Some(&tmp));
         assert!(out.contains("url(&quot;data:image/png;base64,"));
 
         let _ = std::fs::remove_dir_all(&tmp);

@@ -1,3 +1,4 @@
+use crate::fs_ops::write_output_file;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -148,11 +149,6 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
             .to_string()
     })?;
 
-    if let Some(parent) = output_pdf_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("出力先ディレクトリの作成に失敗しました: {}", e))?;
-    }
-
     // 衝突しないユニークな一時HTMLファイルを生成し、RAIIガードで確実に削除する
     let temp_dir = std::env::temp_dir();
     let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -169,6 +165,10 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
     fs::write(&temp_html_path, html_content)
         .map_err(|e| format!("一時HTMLファイルの書き込みに失敗しました: {}", e))?;
     let _temp_guard = TempFileGuard(temp_html_path.clone());
+    // ブラウザは PDF を書き込めなくても正常終了することがあるため、一時ファイルに出力して中身を確かめてから
+    // 保存先へ書き込む（失敗したときに、以前の PDF を成功と取り違えない）
+    let temp_pdf_path = temp_html_path.with_extension("pdf");
+    let _temp_pdf_guard = TempFileGuard(temp_pdf_path.clone());
 
     let file_url = path_to_file_url(&temp_html_path);
 
@@ -183,7 +183,7 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
         .arg("--print-to-pdf-no-header")
         .arg(format!(
             "--print-to-pdf={}",
-            output_pdf_path.to_string_lossy()
+            temp_pdf_path.to_string_lossy()
         ))
         .arg(&file_url)
         .stdin(Stdio::null())
@@ -215,10 +215,17 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
         ));
     }
 
-    let meta = fs::metadata(output_pdf_path)
-        .map_err(|e| format!("生成されたPDFファイルの情報取得に失敗しました: {}", e))?;
-
-    Ok(meta.len())
+    let pdf = fs::read(&temp_pdf_path).map_err(|e| {
+        format!(
+            "PDFを生成できませんでした（ブラウザが PDF を出力していません）: {}",
+            e
+        )
+    })?;
+    if !pdf.starts_with(b"%PDF") {
+        return Err("PDFを生成できませんでした（出力の内容が正しくありません）".to_string());
+    }
+    write_output_file(output_pdf_path, &pdf)?;
+    Ok(pdf.len() as u64)
 }
 
 #[cfg(test)]

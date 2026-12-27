@@ -8,6 +8,7 @@ mod heading_ids;
 mod html_tags;
 mod markdown;
 pub mod pdf;
+mod sanitize;
 pub mod search;
 mod slide_layout;
 pub mod themes;
@@ -18,7 +19,8 @@ use converter::{
 };
 use fs_ops::{
     create_directory, create_new_markdown, delete_entry, list_markdown_workspace, read_file_utf8,
-    rename_entry, resolve_default_workspace, trash_entry, write_file_utf8, FileEntry,
+    rename_entry, resolve_default_workspace, trash_entry, write_file_utf8, write_output_file,
+    FileEntry,
 };
 use pdf::render_html_to_pdf;
 use serde::{Deserialize, Serialize};
@@ -802,7 +804,7 @@ async fn export_lecture_html(
         Some(&base_dir),
     );
     let (full_html, remote_failed) = maybe_embed_remote(full_html, embed_remote).await;
-    write_file_utf8(&out_path, &full_html)?;
+    write_output_file(&out_path, full_html.as_bytes())?;
     let bytes = full_html.len() as u64;
 
     Ok(Some(ExportResult {
@@ -859,7 +861,7 @@ async fn export_lecture_slideshow_html(
         Some(&base_dir),
     );
     let (full_html, remote_failed) = maybe_embed_remote(full_html, embed_remote).await;
-    write_file_utf8(&out_path, &full_html)?;
+    write_output_file(&out_path, full_html.as_bytes())?;
     let bytes = full_html.len() as u64;
 
     Ok(Some(ExportResult {
@@ -924,9 +926,15 @@ fn batch_output_path(
     source_root: &Path,
     out_root: Option<&Path>,
     kind: &str,
+    keep_extension: bool,
 ) -> PathBuf {
-    let stem = source
-        .file_stem()
+    // 同じフォルダに lecture.md と lecture.markdown があるときは、拡張子を残して別のファイルにする
+    let stem = if keep_extension {
+        source.file_name()
+    } else {
+        source.file_stem()
+    };
+    let stem = stem
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "lecture".to_string());
     let file_name = match kind {
@@ -952,6 +960,7 @@ fn prepare_batch_output(
     source_root: String,
     out_root: Option<String>,
     kind: String,
+    keep_extension: Option<bool>,
 ) -> Result<String, String> {
     let out_root = out_root.filter(|s| !s.trim().is_empty());
     if let Some(root) = out_root.as_deref() {
@@ -964,6 +973,7 @@ fn prepare_batch_output(
         Path::new(&source_root),
         out_root.as_deref().map(Path::new),
         &kind,
+        keep_extension.unwrap_or(false),
     );
     if let Some(parent) = out.parent() {
         fs::create_dir_all(parent).map_err(|e| {
@@ -1681,19 +1691,24 @@ mod tests {
         let src_root = Path::new("/w/lectures");
         let src = Path::new("/w/lectures/week1/intro.md");
         assert_eq!(
-            batch_output_path(src, src_root, None, "html"),
+            batch_output_path(src, src_root, None, "html", false),
             PathBuf::from("/w/lectures/week1/intro.html")
         );
         assert_eq!(
-            batch_output_path(src, src_root, Some(Path::new("/out")), "pdf"),
+            batch_output_path(src, src_root, Some(Path::new("/out")), "pdf", false),
             PathBuf::from("/out/week1/intro.pdf")
+        );
+        assert_eq!(
+            batch_output_path(src, src_root, None, "html", true),
+            PathBuf::from("/w/lectures/week1/intro.md.html")
         );
         assert_eq!(
             batch_output_path(
                 Path::new("/w/lectures/a.md"),
                 src_root,
                 Some(Path::new("/out")),
-                "slideshow"
+                "slideshow",
+                false
             ),
             PathBuf::from("/out/a-slideshow.html")
         );
