@@ -34,10 +34,10 @@
 
         <div class="toolbar-center">
           <div class="mode-segmented" role="group" aria-label="表示・出力モード切替">
-            <button type="button" id="mode-document" class="segment-btn active" data-mode="document">
+            <button type="button" id="mode-document" class="segment-btn active" data-mode="document" aria-pressed="true">
               ドキュメント
             </button>
-            <button type="button" id="mode-slide" class="segment-btn" data-mode="slide">
+            <button type="button" id="mode-slide" class="segment-btn" data-mode="slide" aria-pressed="false">
               スライド
             </button>
           </div>
@@ -189,7 +189,7 @@
                 placeholder="検索 (Enter: 次へ / Shift+Enter: 前へ)"
                 autocomplete="off"
               />
-              <span id="find-match-count" class="find-match-count">0 / 0</span>
+              <span id="find-match-count" class="find-match-count" role="status">0 / 0</span>
               <button type="button" id="btn-find-case" class="btn btn-icon btn-sm find-opt-btn" aria-pressed="false" title="大文字・小文字を区別">Aa</button>
               <button type="button" id="btn-find-regex" class="btn btn-icon btn-sm find-opt-btn" aria-pressed="false" title="正規表現を使用">.*</button>
               <button type="button" id="btn-find-prev" class="btn btn-icon btn-sm" aria-label="前の一致" title="前の一致 (Shift+Enter)">▲</button>
@@ -213,8 +213,8 @@
           <div class="editor-container">
             <div id="line-numbers" class="line-numbers" aria-hidden="true">1</div>
             <div class="editor-stage">
-              <pre id="editor-marks" class="editor-highlight-layer editor-marks-layer" aria-hidden="true"></pre>
-              <pre id="editor-highlight" class="editor-highlight-layer" aria-hidden="true"></pre>
+              <pre id="editor-marks" class="editor-highlight-layer editor-marks-layer" aria-hidden="true" tabindex="-1"></pre>
+              <pre id="editor-highlight" class="editor-highlight-layer" aria-hidden="true" tabindex="-1"></pre>
               <textarea
                 id="markdown-editor"
                 class="markdown-editor"
@@ -307,7 +307,7 @@
       <form method="dialog" id="modal-prompt-form" class="dialog-form">
         <h2 id="modal-prompt-title" class="dialog-title">入力</h2>
         <p id="modal-prompt-desc" class="dialog-desc"></p>
-        <input type="text" id="modal-prompt-input" class="dialog-input" aria-describedby="modal-prompt-error" autofocus />
+        <input type="text" id="modal-prompt-input" class="dialog-input" aria-labelledby="modal-prompt-title" aria-describedby="modal-prompt-desc modal-prompt-error" autofocus />
         <p id="modal-prompt-error" class="dialog-error" role="alert" hidden></p>
         <div class="dialog-actions">
           <button type="button" data-dialog-cancel class="btn btn-secondary">キャンセル</button>

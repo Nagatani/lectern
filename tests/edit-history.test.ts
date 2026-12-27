@@ -62,4 +62,7 @@ test("image markdown survives spaces, brackets and parentheses in file names", (
   assert.equal(imageMarkdown("images/a.png"), "![a](images/a.png)");
   assert.equal(imageMarkdown("images/図 (1).png"), "![図 (1)](<images/図 (1).png>)");
   assert.equal(imageMarkdown("a]b.png"), "![a\\]b](a]b.png)");
+  assert.equal(imageMarkdown("a%20b.png"), "![a%20b](a%2520b.png)");
+  assert.equal(imageMarkdown("a&amp;b 100%.png"), "![a\\&amp;b 100%](<a&amp;amp;b 100%.png>)");
+  assert.equal(imageMarkdown("R&D.png"), "![R&D](R&D.png)");
 });

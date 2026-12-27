@@ -41,7 +41,11 @@ import {
   jumpToLine,
   moveSelectedLines,
   padBlockInsertion,
+  revealEditorOffset,
   scrollEditorToOffset,
+  insertionRange,
+  frontmatterEnd,
+  type ReplaceRangeFn,
   setupFindReplaceBar,
   wrapAfterComposition,
   wrapSelectionWithPair,
@@ -675,7 +679,9 @@ function updateMarkdownFrontmatterTheme(newThemeId: string, insertIfMissing: boo
   const startMatch = /^---\r?\n/.exec(raw);
   if (!startMatch) {
     if (!insertIfMissing) return;
-    replaceEditorRangeWithUndo(`---${eol}theme: ${newThemeId}${eol}---${eol}${eol}`, 0, 0);
+    const added = `---${eol}theme: ${newThemeId}${eol}---${eol}${eol}`;
+    const { start, end } = currentSelection();
+    replaceEditorRangeWithUndo(added, 0, 0, start + added.length, end + added.length, { reveal: false });
     return;
   }
 
@@ -708,7 +714,12 @@ function updateMarkdownFrontmatterTheme(newThemeId: string, insertIfMissing: boo
   const nextFrontmatter = `---${eol}${updatedLines.join(eol)}${eol}---${hadTrailingNewline ? eol : ""}`;
   const currentFrontmatter = raw.slice(0, frontmatterEnd);
   if (nextFrontmatter !== currentFrontmatter) {
-    replaceEditorRangeWithUndo(nextFrontmatter, 0, frontmatterEnd);
+    const { start, end } = currentSelection();
+    const move = (offset: number) =>
+      offset >= frontmatterEnd
+        ? offset + nextFrontmatter.length - frontmatterEnd
+        : Math.min(offset, nextFrontmatter.length);
+    replaceEditorRangeWithUndo(nextFrontmatter, 0, frontmatterEnd, move(start), move(end), { reveal: false });
   }
 }
 
@@ -1166,6 +1177,8 @@ function applyRenderModeUi(mode: RenderMode): void {
     btnModeDoc.classList.remove("active");
     elPreviewViewport.className = "preview-viewport mode-slide";
   }
+  btnModeDoc.setAttribute("aria-pressed", String(mode === "document"));
+  btnModeSlide.setAttribute("aria-pressed", String(mode === "slide"));
 }
 
 // ============================================================================
@@ -3043,20 +3056,29 @@ function replaceEditorRangeWithUndo(
   start: number,
   end: number,
   nextSelStart?: number,
-  nextSelEnd?: number
+  nextSelEnd?: number,
+  opts: { reveal?: boolean; sinceLastRecord?: boolean } = {}
 ): void {
-  if (!document.getElementById("find-replace-bar")?.contains(document.activeElement)) {
-    elEditor.focus({ preventScroll: true });
-  }
+  // 検索バーからの置換は、フォーカスを移さず、スクロールも検索側に任せる
+  const fromFindBar = document.getElementById("find-replace-bar")?.contains(document.activeElement) ?? false;
+  if (!fromFindBar) elEditor.focus({ preventScroll: true });
   ensureActiveHistory();
-  lastSelection = currentSelection();
+  if (!opts.sinceLastRecord) lastSelection = currentSelection();
   elEditor.setRangeText(text, start, end, "end");
   if (nextSelStart !== undefined && nextSelEnd !== undefined) {
     elEditor.setSelectionRange(nextSelStart, nextSelEnd);
   }
   recordEdit(elEditor.value);
+  if (!fromFindBar && opts.reveal !== false) {
+    const forward = elEditor.selectionDirection !== "backward";
+    revealEditorOffset(elEditor, forward ? elEditor.selectionEnd : elEditor.selectionStart, { nearest: true });
+  }
   afterEditorChange();
 }
+
+/** 日本語入力の括弧で選択範囲を囲む。置き換わった途中の状態を残さず、1 回の操作として履歴に残す */
+const replaceComposedText: ReplaceRangeFn = (text, start, end, selStart, selEnd) =>
+  replaceEditorRangeWithUndo(text, start, end, selStart, selEnd, { sinceLastRecord: true });
 
 /** ファイルを開いていないときの最初の入力でも、取り消せるように無題のタブを先に用意する */
 function ensureActiveHistory(): void {
@@ -3073,17 +3095,10 @@ function applyHistory(direction: "undo" | "redo"): void {
   elEditor.setSelectionRange(step.selection.start, step.selection.end);
   recordedValue = elEditor.value;
   lastSelection = currentSelection();
-  scrollEditorIntoView(step.selection.end);
+  revealEditorOffset(elEditor, step.selection.end);
   afterEditorChange();
   const tab = editorTabBar?.getActiveTab();
   if (tab?.filePath && !tab.isMissing && tab.savedContent === elEditor.value) markDirty(false);
-}
-
-/** 指定位置が画面の外にあるときだけスクロールする */
-function scrollEditorIntoView(offset: number): void {
-  const top = elEditor.scrollTop;
-  scrollEditorToOffset(elEditor, offset);
-  if (Math.abs(elEditor.scrollTop - top) < elEditor.clientHeight * 0.35) elEditor.scrollTop = top;
 }
 
 /** メニューの「元に戻す」「やり直す」: 本文以外の入力欄では、その欄の履歴を使う */
@@ -3096,14 +3111,15 @@ function undoOrRedoFromMenu(direction: "undo" | "redo"): void {
 }
 
 /** 表示中でないタブにも挿入できるようにする（画像の保存を待つ間にタブを切り替えた場合など） */
-function insertTextIntoTab(tabId: string, text: string, position: number): void {
+function insertBlockIntoTab(tabId: string, block: string, position: number): void {
   const tab = editorTabBar?.getTab(tabId);
   if (!tab || !editorTabBar) return;
   if (editorTabBar.getActiveTab()?.id === tab.id) {
-    insertRawTextAtCursor(text);
+    insertBlockAtCursor(block);
     return;
   }
-  const at = Math.min(position, tab.content.length);
+  const at = insertionRange(tab.content, Math.min(position, tab.content.length), 0).start;
+  const text = padBlockInsertion(tab.content, at, at, block);
   const next = tab.content.slice(0, at) + text + tab.content.slice(at);
   const cursor = { start: at + text.length, end: at + text.length };
   (tab.history ??= new EditHistory()).record(tab.content, next, { start: at, end: at }, cursor);
@@ -3139,9 +3155,18 @@ async function gotoLineFlow(): Promise<void> {
 function insertSnippetAtCursor(snippetKey: string): void {
   const snippet = SNIPPETS[snippetKey];
   if (!snippet) return;
-  const { selectionStart: start, selectionEnd: end, value } = elEditor;
-  const text = snippetKey === "math-inline" ? snippet : padBlockInsertion(value, start, end, snippet);
-  replaceEditorRangeWithUndo(text, start, end);
+  if (snippetKey === "math-inline") {
+    insertRawTextAtCursor(snippet);
+    return;
+  }
+  insertBlockAtCursor(snippet);
+}
+
+/** 前後の本文と混ざらないよう、空行を補って挿入する */
+function insertBlockAtCursor(block: string): void {
+  const { value } = elEditor;
+  const { start, end } = insertionRange(value, elEditor.selectionStart, elEditor.selectionEnd);
+  replaceEditorRangeWithUndo(padBlockInsertion(value, start, end, block), start, end);
 }
 
 // ============================================================================
@@ -3221,6 +3246,9 @@ function bindEvents(): void {
   };
   /** Esc の直後の Tab は、インデントではなく次の要素への移動に使う */
   let tabLeavesEditor = false;
+  elEditor.addEventListener("pointerdown", () => {
+    tabLeavesEditor = false;
+  });
 
   elEditor.addEventListener("beforeinput", (e) => {
     if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
@@ -3240,18 +3268,19 @@ function bindEvents(): void {
   });
   elEditor.addEventListener("compositionend", (e) => {
     const { start, text } = replacedSelection;
+    if (wrapAfterComposition(elEditor, start, text, e.data, replaceComposedText)) return;
     // 変換の途中経過は履歴に残さず、確定した時点でまとめて 1 回の変更にする
     recordEdit(elEditor.value, { typing: true });
-    wrapAfterComposition(elEditor, start, text, e.data, replaceEditorRangeWithUndo);
   });
   elEditor.addEventListener("input", (ev) => {
     const e = ev as InputEvent;
+    tabLeavesEditor = false;
     if (!e.isComposing) {
-      recordEdit(elEditor.value, { typing: e.inputType?.startsWith("insertText") || e.inputType?.startsWith("deleteContent") });
       if (e.inputType === "insertText" && e.data) {
         const { start, text } = replacedSelection;
-        if (wrapAfterComposition(elEditor, start, text, e.data, replaceEditorRangeWithUndo)) return;
+        if (wrapAfterComposition(elEditor, start, text, e.data, replaceComposedText)) return;
       }
+      recordEdit(elEditor.value, { typing: e.inputType?.startsWith("insertText") || e.inputType?.startsWith("deleteContent") });
     }
     afterEditorChange();
   });
@@ -3276,8 +3305,8 @@ function bindEvents(): void {
         return relPath;
       },
       insertText: (text) => {
-        if (tabId) insertTextIntoTab(tabId, text, position);
-        else insertRawTextAtCursor(text);
+        if (tabId) insertBlockIntoTab(tabId, text, position);
+        else insertBlockAtCursor(text);
       },
       onLog: setStatus,
       onError: (err) => reportError("画像を貼り付けられませんでした", err),
@@ -3562,7 +3591,7 @@ async function insertImageFlow(): Promise<void> {
       currentFilePath: state.currentFilePath || null,
     });
     if (imagePath) {
-      insertRawTextAtCursor(`\n${imageMarkdown(imagePath)}\n`);
+      insertBlockAtCursor(imageMarkdown(imagePath));
       setStatus(`画像を挿入しました: ${imagePath}`);
     }
   } catch (err) {
@@ -3571,7 +3600,10 @@ async function insertImageFlow(): Promise<void> {
 }
 
 function insertRawTextAtCursor(text: string): void {
-  replaceEditorRangeWithUndo(text, elEditor.selectionStart, elEditor.selectionEnd);
+  const { value } = elEditor;
+  const { start, end } = insertionRange(value, elEditor.selectionStart, elEditor.selectionEnd);
+  const afterFrontmatter = start > 0 && start === frontmatterEnd(value) && !value.slice(0, start).endsWith("\n");
+  replaceEditorRangeWithUndo(`${afterFrontmatter ? "\n" : ""}${text}`, start, end);
 }
 
 function isImagePath(p: string): boolean {
@@ -3587,7 +3619,7 @@ async function handleDroppedPaths(paths: string[]): Promise<void> {
       const inside = baseDir && normalized.startsWith(baseDir + "/");
       return imageMarkdown(inside ? normalized.slice(baseDir.length + 1) : normalized);
     });
-    insertRawTextAtCursor(`\n${tags.join("\n\n")}\n`);
+    insertBlockAtCursor(tags.join("\n\n"));
     setStatus(`ドロップされた画像を挿入しました: ${images.length} 件`);
   }
 
