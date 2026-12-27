@@ -2350,7 +2350,8 @@ function dirnameOf(p: string): string {
 /** 一括出力の 1 ファイル分：保存済みの内容を読み、プレビューと同じ手順でレンダリングして出力する */
 async function exportFileForBatch(
   file: BatchSourceFile,
-  opts: { kind: BatchKind; outRoot: string | null; sourceRoot: string }
+  opts: { kind: BatchKind; outRoot: string | null; sourceRoot: string },
+  keepExtension: boolean
 ): Promise<{ outputPath: string; warnings: string[] }> {
   const markdown = await invoke<string>("read_markdown_file", { filePath: file.path });
   const mode: ExportMode = opts.kind === "slideshow" ? "slide" : (frontmatterMode(markdown) ?? "document");
@@ -2370,6 +2371,7 @@ async function exportFileForBatch(
     sourceRoot: opts.sourceRoot,
     outRoot: opts.outRoot,
     kind: opts.kind,
+    keepExtension,
   });
   const res = await invoke<ExportResult | null>(EXPORT_COMMANDS[opts.kind].command, {
     sourcePath: file.path,

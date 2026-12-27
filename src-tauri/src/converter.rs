@@ -11,6 +11,7 @@ use crate::block_scan::{scan_blocks, LineKind};
 use crate::heading_ids::assign_heading_ids;
 use crate::html_tags::rewrite_img_srcs;
 use crate::markdown::{MarkdownRenderer, RenderOptions};
+use crate::sanitize::{css_for_style_element, sanitize_body_html};
 use crate::slide_layout::{
     background_section_attrs, column_template, cover_background, cover_color_attrs, cover_variant,
     extract_background, extract_directives, render_background, render_cover_body, split_columns,
@@ -1214,14 +1215,16 @@ fn build_standalone_html_parts(
         ImageMode::DataUri,
         theme_css.and_then(code_theme_from_css),
     );
-    let raw_body = rendered_body_html
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&compiled.html);
+    // GUI から渡される HTML はプレビューで整えたもの。Markdown から直接作った場合は、ここで同じ範囲に整える
+    let raw_body = match rendered_body_html.filter(|s| !s.trim().is_empty()) {
+        Some(rendered) => rendered.to_string(),
+        None => sanitize_body_html(&compiled.html),
+    };
 
     // 渡された HTML 内に残っているローカル画像パスもすべて Base64 Data URI に変換
-    let body_content = embed_local_images_in_html(raw_body, base_dir);
+    let body_content = embed_local_images_in_html(&raw_body, base_dir);
     // `style="background-image:url(...)"` のようにインラインスタイルから参照されたローカル画像も埋め込む
-    let body_content = crate::embed::embed_local_style_attr_urls(&body_content, base_dir);
+    let body_content = crate::embed::embed_local_html_refs(&body_content, base_dir);
 
     // GUI は KaTeX / Mermaid を描画済みの HTML を渡す。CLI など未描画の場合のみ描画スクリプトを埋め込む
     let is_prerendered = rendered_body_html.is_some_and(|s| !s.trim().is_empty());
@@ -1238,7 +1241,7 @@ fn build_standalone_html_parts(
 
     // テーマ・カスタム CSS の `url(...)` が指すローカルの画像・フォントも埋め込む（Markdown ファイルの場所が基準）
     let custom_theme_style = crate::embed::embed_local_css_urls(theme_css.unwrap_or(""), base_dir);
-    let custom_theme_style = custom_theme_style.as_str();
+    let custom_theme_style = css_for_style_element(&custom_theme_style);
 
     let title = if compiled.title.is_empty() {
         "Lectern 講義資料"
@@ -1303,7 +1306,7 @@ fn build_standalone_html_parts(
             ("katex_inlined_css", INLINED_KATEX_CSS),
             ("page_css", page_css),
             ("doc_toc_css", doc_toc_css),
-            ("custom_theme_style", custom_theme_style),
+            ("custom_theme_style", &custom_theme_style),
             ("mode", &mode),
             ("theme_id", &theme_id),
             ("body_content", &body_content),

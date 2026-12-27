@@ -32,6 +32,8 @@ clap = { version = "4", features = ["derive"] }
 # 出力時に Web 上の画像・フォントを取得して埋め込む（自動更新と同じ rustls + ring 構成）
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# CLI で変換した HTML から、スクリプトなどプレビューで使えない要素を除く
+ammonia = "4"
 # 削除したファイルを OS のゴミ箱へ移す
 trash = "5"
 

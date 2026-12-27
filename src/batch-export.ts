@@ -20,6 +20,19 @@ export interface BatchOptions {
   sourceRoot: string;
 }
 
+/**
+ * 出力ファイル名が重なるファイル（同じフォルダの `a.md` と `a.markdown` など）。
+ * 大文字小文字を区別しないファイルシステムでも重ならないよう、区別せずに比べる
+ */
+export function collidingFiles(files: BatchSourceFile[]): Set<string> {
+  const byOutput = new Map<string, BatchSourceFile[]>();
+  for (const file of files) {
+    const key = file.relPath.replace(/\.[^./]+$/, "").normalize("NFC").toLowerCase();
+    byOutput.set(key, [...(byOutput.get(key) ?? []), file]);
+  }
+  return new Set([...byOutput.values()].filter((g) => g.length > 1).flatMap((g) => g.map((f) => f.path)));
+}
+
 export interface BatchFileResult {
   outputPath: string;
   /** 出力はできたが注意が必要なこと（見つからない画像など） */
@@ -29,7 +42,7 @@ export interface BatchFileResult {
 export interface BatchExportDeps {
   listFiles: (dir: string, recursive: boolean) => Promise<BatchSourceFile[]>;
   pickOutputFolder: (current: string | null) => Promise<string | null>;
-  exportOne: (file: BatchSourceFile, opts: BatchOptions) => Promise<BatchFileResult>;
+  exportOne: (file: BatchSourceFile, opts: BatchOptions, keepExtension: boolean) => Promise<BatchFileResult>;
   /** 未保存のタブがあるか（保存済みの内容で出力する旨を表示する） */
   hasUnsavedTabs: () => boolean;
   openFolder: (dir: string) => void;
@@ -126,6 +139,7 @@ export function setupBatchExport(dialog: HTMLDialogElement, deps: BatchExportDep
     const kind = selectedKind();
     const opts: BatchOptions = { kind, outRoot: elOutOther.checked ? outRoot : null, sourceRoot: sourceDir };
     const targets = [...files];
+    const colliding = collidingFiles(targets);
     cancelRequested = false;
     elResults.replaceChildren();
     btnOpenOut.hidden = true;
@@ -141,8 +155,13 @@ export function setupBatchExport(dialog: HTMLDialogElement, deps: BatchExportDep
       const file = targets[i];
       elProgressText.textContent = formatBatchProgress(i, targets.length, file.relPath);
       try {
-        const res = await deps.exportOne(file, opts);
+        const keepExtension = colliding.has(file.path);
+        const res = await deps.exportOne(file, opts, keepExtension);
         ok++;
+        if (keepExtension) {
+          const name = res.outputPath.replace(/\\/g, "/").split("/").pop() ?? res.outputPath;
+          addResult(`${file.relPath}: 同じ名前のファイルがあるため ${name} として出力しました`, "warning");
+        }
         for (const w of res.warnings) addResult(`${file.relPath}: ${w}`, "warning");
       } catch (err) {
         failed++;

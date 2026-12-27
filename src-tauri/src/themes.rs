@@ -302,6 +302,14 @@ pub fn save_custom_theme_file(
     Ok(info)
 }
 
+/// テーマ ID（`.css` 付きでもよい）に一致するテーマ
+pub fn find_theme(workspace_path: Option<&Path>, theme_id: &str) -> Option<ThemeInfo> {
+    let id = theme_id.trim().trim_end_matches(".css");
+    list_available_themes(workspace_path)
+        .into_iter()
+        .find(|t| t.id.eq_ignore_ascii_case(id))
+}
+
 /// 指定されたテーマID（または直接の `.css` パス）と追加インラインCSSから、最終的なテーマCSSを解決する
 /// テーマ ID（内蔵 / ワークスペースの `themes/*.css`）からテーマ CSS を解決する。
 /// フロントマターの `theme:` は他人の書いた Markdown からも来るため、ここではファイルパスとして解釈しない
@@ -351,18 +359,9 @@ fn resolve_theme_css_impl(
 
     // 2. 利用可能なテーマ一覧から検索
     if resolved_css.is_empty() {
-        let clean_key = requested.trim_end_matches(".css");
-        let available = list_available_themes(workspace_path);
-        if let Some(found) = available
-            .into_iter()
-            .find(|t| t.id.eq_ignore_ascii_case(clean_key))
-        {
-            resolved_id = found.id;
-            resolved_css = found.css;
-        } else {
-            resolved_id = "handout".to_string();
-            resolved_css = THEME_HANDOUT_CSS.to_string();
-        }
+        let found = find_theme(workspace_path, requested);
+        resolved_id = found.as_ref().map_or("handout", |t| &t.id).to_string();
+        resolved_css = found.map_or_else(|| THEME_HANDOUT_CSS.to_string(), |t| t.css);
     }
 
     if let Some(extra) = extra_custom_css.filter(|s| !s.trim().is_empty()) {
