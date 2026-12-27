@@ -139,3 +139,21 @@ test("a failed backup is reported and does not block later ones", async () => {
   assert.equal(errors.length, 1);
   assert.deepEqual(written, ["/w/b.md"]);
 });
+
+test("the original location of an untitled document and the reason for a theme choice survive a restart", async () => {
+  const files = memoryBackend();
+  const store = memoryStore();
+  const s = await open(files, store);
+  s.setBackup("untitled:1", "text", null, 1, "/w/a.md");
+  s.saveSession({
+    workspacePath: "/w",
+    tabs: [
+      { filePath: "/w/b.md", selectionStart: 0, selectionEnd: 0, scrollTop: 0, slideIndex: 0, theme: "midnight", themeFor: "handout" },
+    ],
+    activePath: null,
+  });
+  await s.flush();
+  const next = await open(files, store);
+  assert.equal(next.listBackups()[0][1].originalPath, "/w/a.md");
+  assert.equal(next.loadSession()?.tabs[0].themeFor, "handout");
+});

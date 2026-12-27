@@ -8,6 +8,7 @@ import {
   isUntitledId,
   nextUntitled,
   openTabInState,
+  renameCollisions,
   renameEntryInTabState,
   reorderTabsInState,
 } from "../src/editor-tabs.ts";
@@ -166,5 +167,26 @@ describe("editor-tabs: untitled documents", () => {
     const tabs = [...opened.tabs, { ...opened.tabs[0], id: first.id }];
     assert.equal(nextUntitled(tabs).fileName, "無題 2");
     assert.equal(nextUntitled(tabs.slice(0, 1)).id, first.id);
+  });
+});
+
+describe("editor-tabs: renameCollisions", () => {
+  const open = (...paths: string[]): EditorTabState =>
+    paths.reduce<EditorTabState>(
+      (state, p) => openTabInState(state, p, p.split("/").pop() ?? p, p).nextState,
+      { tabs: [], activeTabId: null }
+    );
+
+  it("finds tabs of vanished files whose path is taken over by the rename", () => {
+    assert.deepEqual(renameCollisions(open("/ws/a.md", "/ws/b.md"), "/ws/a.md", "/ws/b.md", false), ["/ws/b.md"]);
+    assert.deepEqual(
+      renameCollisions(open("/ws/x/1.md", "/ws/y/1.md", "/ws/y/2.md"), "/ws/x", "/ws/y", true),
+      ["/ws/y/1.md"]
+    );
+  });
+
+  it("ignores ordinary and case-only renames", () => {
+    assert.deepEqual(renameCollisions(open("/ws/a.md", "/ws/b.md"), "/ws/a.md", "/ws/c.md", false), []);
+    assert.deepEqual(renameCollisions(open("/ws/a.md"), "/ws/a.md", "/ws/A.md", false), []);
   });
 });
