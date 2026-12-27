@@ -15,9 +15,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 import { SVG_FILE_MD } from "./icons.ts";
 
 export interface EditorTabDocument {
-  /** Normalized unique identifier (normalized file path). */
+  /** Normalized unique identifier (normalized file path, or `untitled:N` until the document is saved). */
   id: string;
-  /** Original OS file path. */
+  /** Original OS file path (empty for an untitled document). */
   filePath: string;
   /** Display filename (basename). */
   fileName: string;
@@ -83,6 +83,13 @@ export interface EditorTabBarController {
     content: string,
     currentSnapshot?: EditorTabSnapshot
   ) => EditorTabDocument;
+  /**
+   * Registers text typed while no file was open as a new untitled tab.
+   * The editor already shows the content, so `onActivateTab` is not called.
+   */
+  adoptUntitledTab: (snapshot: EditorTabSnapshot, fileName?: string) => EditorTabDocument;
+  /** Points a tab at another file (first save of an untitled document, or "save as"). */
+  assignTabPath: (tabId: string, filePath: string, fileName: string) => EditorTabDocument | null;
   /** Activate a tab by ID (saving the outgoing active tab's snapshot first). */
   activateTab: (tabId: string, currentSnapshot?: EditorTabSnapshot) => EditorTabDocument | null;
   /** Cycle to next (+1) or previous (-1) tab. */
@@ -113,6 +120,8 @@ export interface EditorTabBarController {
   getTabs: () => EditorTabDocument[];
   /** Return a tab by file path (or null). */
   findTabByPath: (filePath: string) => EditorTabDocument | null;
+  /** Return a tab by ID, following renames (or null). */
+  getTab: (tabId: string) => EditorTabDocument | null;
   /** Return all dirty tabs. */
   getDirtyTabs: () => EditorTabDocument[];
   /** Whether any open tab has unsaved changes. */
@@ -135,6 +144,21 @@ export function basenameOfPath(path: string): string {
   const norm = normalizeTabPath(path);
   const idx = norm.lastIndexOf("/");
   return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+const UNTITLED_ID_PREFIX = "untitled:";
+
+/** Whether a tab ID (or backup key) belongs to a document that has never been saved. */
+export function isUntitledId(id: string): boolean {
+  return id.startsWith(UNTITLED_ID_PREFIX);
+}
+
+/** Picks the smallest unused number for a new untitled document. */
+export function nextUntitled(tabs: readonly EditorTabDocument[]): { id: string; fileName: string } {
+  const used = new Set(tabs.map((t) => t.id));
+  let n = 1;
+  while (used.has(`${UNTITLED_ID_PREFIX}${n}`)) n++;
+  return { id: `${UNTITLED_ID_PREFIX}${n}`, fileName: n === 1 ? "無題" : `無題 ${n}` };
 }
 
 /**
@@ -340,6 +364,8 @@ export function deleteEntryInTabState(
 export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarController {
   let state: EditorTabState = { tabs: [], activeTabId: null };
   let draggedTabId: string | null = null;
+  /** Old ID → new ID, so that work started before a rename or first save still finds its tab. */
+  const renamedIds = new Map<string, string>();
   let contextMenuEl: HTMLDivElement | null = null;
 
   // Build shell inside container:
@@ -368,6 +394,16 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
   actionsEl.appendChild(btnNewTab);
   deps.container.appendChild(tablistEl);
   deps.container.appendChild(actionsEl);
+
+  const findTab = (tabId: string): EditorTabDocument | null => {
+    let id: string | undefined = tabId;
+    for (let hops = 0; id !== undefined && hops < 20; hops++) {
+      const tab = state.tabs.find((t) => t.id === id);
+      if (tab) return tab;
+      id = renamedIds.get(id);
+    }
+    return null;
+  };
 
   const closeContextMenu = (): void => {
     if (contextMenuEl) {
@@ -539,7 +575,8 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       tabBtn.setAttribute("role", "tab");
       tabBtn.setAttribute("aria-selected", String(isActive));
       tabBtn.tabIndex = isActive ? 0 : -1;
-      tabBtn.title = tab.isDirty ? `${tab.filePath} (未保存の変更あり)` : tab.filePath;
+      const location = tab.filePath || "まだ保存していない文書";
+      tabBtn.title = tab.isDirty ? `${location} (未保存の変更あり)` : location;
 
       const iconSpan = document.createElement("span");
       iconSpan.className = "editor-tab-icon";
@@ -684,6 +721,36 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       return tab;
     },
 
+    adoptUntitledTab(snapshot, fileName) {
+      const { id, fileName: defaultName } = nextUntitled(state.tabs);
+      const tab: EditorTabDocument = {
+        id,
+        fileName: fileName ?? defaultName,
+        filePath: "",
+        isDirty: false,
+        ...snapshot,
+      };
+      state = { tabs: [...state.tabs, tab], activeTabId: tab.id };
+      render();
+      notifyChange();
+      return tab;
+    },
+
+    assignTabPath(tabId, filePath, fileName) {
+      const target = findTab(tabId);
+      if (!target) return null;
+      const oldId = target.id;
+      const newId = normalizeTabPath(filePath);
+      target.id = newId;
+      target.filePath = filePath;
+      target.fileName = fileName;
+      if (oldId !== newId) renamedIds.set(oldId, newId);
+      if (state.activeTabId === oldId) state = { ...state, activeTabId: newId };
+      render();
+      notifyChange();
+      return target;
+    },
+
     activateTab(tabId, currentSnapshot) {
       saveSnapshotIntoActive(currentSnapshot);
       const target = state.tabs.find((t) => t.id === tabId);
@@ -714,13 +781,14 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
         if (choice === "save") {
           if (deps.onSaveTab) {
             const saved = await deps.onSaveTab(target);
-            if (!saved) return false;
+            // 保存中に続けて入力された分は、まだ保存されていないので閉じない
+            if (!saved || findTab(tabId)?.isDirty) return false;
           }
-          target.isDirty = false;
         }
       }
 
-      const { nextState, activeChanged, nextActive } = closeTabInState(state, tabId);
+      const closingId = findTab(tabId)?.id ?? tabId;
+      const { nextState, activeChanged, nextActive } = closeTabInState(state, closingId);
       state = nextState;
       render();
       notifyChange();
@@ -783,7 +851,7 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
     setTabDirty(dirty, tabId) {
       const targetId = tabId ?? state.activeTabId;
       if (!targetId) return;
-      const target = state.tabs.find((t) => t.id === targetId);
+      const target = findTab(targetId);
       if (!target || target.isDirty === dirty) return;
       target.isDirty = dirty;
       render();
@@ -791,7 +859,12 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
     },
 
     handleEntryRenamed(oldPath, newPath, isDir) {
+      const before = state.tabs;
       state = renameEntryInTabState(state, oldPath, newPath, isDir);
+      before.forEach((tab, i) => {
+        const nextId = state.tabs[i].id;
+        if (tab.id !== nextId) renamedIds.set(tab.id, nextId);
+      });
       render();
       notifyChange();
       return controller.getActiveTab();
@@ -833,6 +906,8 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       const id = normalizeTabPath(filePath);
       return state.tabs.find((t) => t.id === id) ?? null;
     },
+
+    getTab: findTab,
 
     getDirtyTabs() {
       return state.tabs.filter((t) => t.isDirty);
