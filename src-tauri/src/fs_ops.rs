@@ -464,13 +464,8 @@ pub fn rename_entry(old_path: &Path, new_name: &str) -> Result<PathBuf, String> 
         return Ok(new_path);
     }
 
-    let is_case_only_rename = old_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|old_name| old_name.eq_ignore_ascii_case(&clean_name) && old_name != clean_name)
-        .unwrap_or(false);
-
-    if new_path.exists() && !is_case_only_rename {
+    // 大文字小文字や濁点の表記だけの変更では、変更先として自分自身が見つかることがある
+    if new_path.symlink_metadata().is_ok() && !is_same_entry(old_path, &new_path) {
         return Err(format!(
             "既に同名のファイルまたはフォルダが存在します: {}",
             clean_name
@@ -486,6 +481,24 @@ pub fn rename_entry(old_path: &Path, new_name: &str) -> Result<PathBuf, String> 
         )
     })?;
     Ok(new_path)
+}
+
+/// 2 つのパスが同じファイル・フォルダを指すか（リンクはたどらない）
+#[cfg(unix)]
+fn is_same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (a.symlink_metadata(), b.symlink_metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_same_entry(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// ファイルまたはフォルダを OS のゴミ箱へ移す
@@ -792,6 +805,28 @@ mod tests {
         assert!(create_directory(&file_path, "child").is_err());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rename_entry_allows_case_only_changes_but_never_replaces_another_file() {
+        let dir = std::env::temp_dir().join(format!("lectern_case_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for (from, to) in [
+            ("a.md", "A.md"),
+            ("Ａ.md", "ａ.md"),
+            ("caf\u{e9}.md", "CAF\u{c9}.md"),
+        ] {
+            fs::write(dir.join(from), from).unwrap();
+            let renamed = rename_entry(&dir.join(from), to).unwrap();
+            assert_eq!(fs::read_to_string(renamed).unwrap(), from);
+        }
+        fs::write(dir.join("b.md"), "b").unwrap();
+        fs::write(dir.join("c.md"), "c").unwrap();
+        assert!(rename_entry(&dir.join("b.md"), "c.md").is_err());
+        assert!(!is_same_entry(&dir.join("b.md"), &dir.join("c.md")));
+        assert_eq!(fs::read_to_string(dir.join("c.md")).unwrap(), "c");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
