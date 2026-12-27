@@ -71,3 +71,11 @@ test("follows file and folder renames", () => {
   assert.equal(h.get("/w/renamed/a.md")?.outputPath, "/o/a.pdf");
   assert.equal(h.get("/w/c.md")?.outputPath, "/o/b.html");
 });
+
+test("remembers the handout settings of each file", () => {
+  const data = new Map<string, string>();
+  const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
+  const handout = { perPage: 6, notes: "none", paper: "letter", orientation: "landscape" } as const;
+  new ExportHistory(store).record("/a.md", { kind: "handout", outputPath: "/a.pdf", mode: "slide", handout });
+  assert.deepEqual(new ExportHistory(store).get("/a.md")?.handout, handout);
+});

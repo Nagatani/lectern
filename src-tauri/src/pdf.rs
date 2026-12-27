@@ -142,6 +142,19 @@ pub fn detect_chromium_binary() -> Option<PathBuf> {
     None
 }
 
+/// はみ出しの調整など、PDF にするときだけ必要なスタイルとスクリプトを加える
+fn prepare_for_pdf(html: &str) -> String {
+    let addition = include_str!("../assets/export/pdf-prepare.html").replacen(
+        "@@print_css@@",
+        include_str!("../assets/export/print.css"),
+        1,
+    );
+    match html.rfind("</body>") {
+        Some(at) => format!("{}{}{}", &html[..at], addition, &html[at..]),
+        None => format!("{html}{addition}"),
+    }
+}
+
 /// スタンドアロンHTML文字列を一時ファイルに書き出し、ブラウザのHeadless印刷エンジンで高品質PDFに変換する
 pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<u64, String> {
     let browser_bin = detect_chromium_binary().ok_or_else(|| {
@@ -162,7 +175,7 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
         ts_millis,
         seq
     ));
-    fs::write(&temp_html_path, html_content)
+    fs::write(&temp_html_path, prepare_for_pdf(html_content))
         .map_err(|e| format!("一時HTMLファイルの書き込みに失敗しました: {}", e))?;
     let _temp_guard = TempFileGuard(temp_html_path.clone());
     // ブラウザは PDF を書き込めなくても正常終了することがあるため、一時ファイルに出力して中身を確かめてから

@@ -1,0 +1,25 @@
+      /* 印刷ではスクロールできないため、画面用の高さ・横スクロールの制限を外す */
+      .lecture-render-root .code-block-wrapper pre,
+      .lecture-render-root .code-block-wrapper pre code {
+        white-space: pre-wrap !important;
+        overflow-wrap: anywhere !important;
+        overflow: visible !important;
+        max-height: none !important;
+      }
+      .lecture-render-root .mermaid-container {
+        max-height: none !important;
+        overflow: visible !important;
+      }
+      .lecture-render-root .math-display {
+        overflow: visible !important;
+      }
+      .lecture-render-root :is(th, td) {
+        overflow-wrap: break-word;
+      }
+      .lecture-render-root :is(h1, h2, h3, h4, h5, h6),
+      .lecture-render-root .code-block-header {
+        break-after: avoid;
+      }
+      .lecture-render-root :is(tr, img) {
+        break-inside: avoid;
+      }

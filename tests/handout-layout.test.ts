@@ -4,6 +4,7 @@ import {
   DEFAULT_HANDOUT_OPTIONS,
   buildHandoutBody,
   computeHandoutLayout,
+  fitNote,
   parseHandoutOptions,
   type HandoutOptions,
 } from "../src/handout-layout.ts";
@@ -65,4 +66,18 @@ test("body splits slides into pages and escapes notes", () => {
   const none = buildHandoutBody(slides, opts({ perPage: 6, notes: "none" }), "t");
   assert.ok(!none.includes("handout-notes"));
   assert.equal(none.match(/class="handout-page"/g)?.length, 1);
+});
+
+test("notes shrink to fit, and are cut with an ellipsis only at the smallest size", () => {
+  const fits = (text: string, pt: number) => text.length * pt <= 80;
+  assert.deepEqual(fitNote("a".repeat(9), fits), { text: "a".repeat(9), fontPt: 8.5, truncated: false });
+  assert.deepEqual(fitNote("a".repeat(12), fits), { text: "a".repeat(12), fontPt: 6.5, truncated: false });
+  assert.deepEqual(fitNote("a".repeat(30), fits), { text: `${"a".repeat(13)}…`, fontPt: 5.5, truncated: true });
+});
+
+test("the notes box and the slide fill the cell exactly", () => {
+  const beside = computeHandoutLayout({ perPage: 4, notes: "speaker", paper: "a4", orientation: "portrait" });
+  assert.equal(beside.notesBeside, true);
+  assert.ok(Math.abs(beside.notesWidthMm + beside.slideWidthMm + 0.6 + 4 - 190) < 0.001);
+  assert.equal(computeHandoutLayout({ perPage: 4, notes: "none", paper: "a4", orientation: "portrait" }).notesWidthMm, 0);
 });

@@ -1191,23 +1191,19 @@ body.is-resizing * {
   gap: 28px;
 }
 
-.lecture-slide {
-  width: 100%;
-  max-width: 920px;
-  aspect-ratio: 16 / 9;
-  background-color: var(--slide-canvas);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  padding: 38px 48px;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.12);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start;
+.lecture-render-root .lecture-slide {
+  /* 出力（page-slide.css）と同じ大きさで組み、transform で縮めた分の余りを負の余白で詰める */
+  flex: none;
+  width: 1120px;
+  height: 630px;
+  transform: scale(var(--slide-scale, 1));
+  transform-origin: top left;
+  margin: 0 calc(1120px * (var(--slide-scale, 1) - 1)) calc(630px * (var(--slide-scale, 1) - 1)) 0;
   position: relative;
   overflow-y: auto;
 }
 
-/* 1 枚に収まらない内容を縮めず、本来の高さのままスクロールで見せる（出力した HTML と同じ） */
+/* はみ出す内容は、つぶさずにスクロールで見せる */
 .lecture-slide > * {
   flex-shrink: 0;
 }
@@ -1217,13 +1213,11 @@ body.is-resizing * {
 }
 
 .slide-footer {
-  margin-top: auto;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-color);
   display: flex;
   justify-content: space-between;
   font-size: 12px;
   color: var(--text-muted);
+  border-top: 1px solid var(--border-color);
 }
 
 /* ==========================================================================
@@ -1310,10 +1304,8 @@ body.is-resizing * {
   margin-bottom: 0.4em;
 }
 
-.lecture-render-root p,
-.lecture-render-root li {
-  font-size: 1rem;
-  line-height: 1.75;
+.lecture-render-root {
+  line-height: 1.7;
 }
 
 .lecture-render-root code:not(pre code) {

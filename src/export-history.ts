@@ -4,6 +4,8 @@
  * default to the previous destination.
  */
 
+import { parseHandoutOptions, type HandoutOptions } from "./handout-layout.ts";
+
 export type ExportKind = "html" | "pdf" | "slideshow" | "handout";
 export type ExportMode = "document" | "slide";
 
@@ -11,6 +13,8 @@ export interface ExportRecord {
   kind: ExportKind;
   outputPath: string;
   mode: ExportMode;
+  /** 配布資料 PDF の設定（枚数・用紙など） */
+  handout?: HandoutOptions;
 }
 
 export const EXPORT_HISTORY_STORAGE_KEY = "lectern-export-history";
@@ -55,7 +59,11 @@ export class ExportHistory {
       if (!Array.isArray(raw)) return;
       for (const item of raw) {
         if (Array.isArray(item) && typeof item[0] === "string" && isExportRecord(item[1])) {
-          this.entries.set(item[0], item[1]);
+          const { handout, ...rec } = item[1];
+          this.entries.set(
+            item[0],
+            handout ? { ...rec, handout: parseHandoutOptions(JSON.stringify(handout)) } : rec
+          );
         }
       }
     } catch {
@@ -81,7 +89,12 @@ export class ExportHistory {
     if (!sourcePath || !isExportRecord(rec)) return;
     const key = normalizePath(sourcePath);
     this.entries.delete(key);
-    this.entries.set(key, { kind: rec.kind, outputPath: rec.outputPath, mode: rec.mode });
+    this.entries.set(key, {
+      kind: rec.kind,
+      outputPath: rec.outputPath,
+      mode: rec.mode,
+      ...(rec.handout ? { handout: { ...rec.handout } } : {}),
+    });
     while (this.entries.size > EXPORT_HISTORY_LIMIT) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;

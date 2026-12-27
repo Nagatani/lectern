@@ -76,7 +76,9 @@
         .handout-slide-frame {
           position: relative;
           flex-shrink: 0;
-          overflow: hidden;
+          /* 縮小前の要素が用紙の外に出て、印刷時にページ全体が縮小されるのを防ぐ */
+          overflow: clip;
+          contain: strict;
           border: 0.3mm solid #c5ced9;
           box-sizing: content-box;
         }
@@ -113,6 +115,7 @@
         .handout-notes.is-speaker {
           padding: 1mm 2mm;
           border-left: 0.6mm solid #c5ced9;
+          font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Segoe UI", sans-serif;
           font-size: 8.5pt;
           line-height: 1.5;
           white-space: pre-wrap;
