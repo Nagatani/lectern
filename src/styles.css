@@ -1947,6 +1947,61 @@ dialog::backdrop {
   background-color: var(--slide-canvas);
 }
 
+/* 印刷ダイアログで代用するとき：プレビューの内容だけを用紙に流し込む */
+@media print {
+  html,
+  body {
+    height: auto;
+    overflow: visible;
+    background: #ffffff;
+  }
+
+  .app-shell,
+  .workspace-grid,
+  .preview-pane.preview-pane,
+  .preview-viewport.preview-viewport {
+    display: block !important;
+    width: auto;
+    max-width: none;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+    background: transparent;
+  }
+
+  .toolbar,
+  .statusbar,
+  .sidebar,
+  .editor-pane,
+  .pane-resizer,
+  .preview-header,
+  #toast-region,
+  dialog {
+    display: none !important;
+  }
+
+  .preview-viewport .lecture-render-root.lecture-render-root {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    gap: 0;
+    border: none !important;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .preview-viewport.mode-slide .lecture-render-root {
+    display: block;
+  }
+
+  .preview-viewport .lecture-render-root .lecture-slide.lecture-slide {
+    display: flex;
+    margin: 0 !important;
+    transform: none;
+  }
+}
+
 @media print {
   .lecture-page-break {
     page-break-before: always;

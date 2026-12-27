@@ -4,7 +4,7 @@
 use clap::{Parser, ValueEnum};
 use lectern_lib::converter::{
     build_standalone_html_with_base_dir, compile_lecture_markdown_with_image_mode,
-    frontmatter_mode, ImageMode,
+    frontmatter_mode, percent_decode_path, ImageMode,
 };
 use lectern_lib::embed::embed_remote_resources;
 use lectern_lib::fs_ops::{read_file_utf8, write_output_file};
@@ -331,7 +331,7 @@ fn convert_one(input_path: &Path, out: &Path, args: &CliArgs) -> Result<(), Stri
         compiled
             .missing_images
             .iter()
-            .map(|src| format!("見つからない画像: {}", src)),
+            .map(|src| format!("見つからない画像: {}", percent_decode_path(src))),
     );
 
     let full_html = build_standalone_html_with_base_dir(

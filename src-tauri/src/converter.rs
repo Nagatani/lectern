@@ -843,7 +843,7 @@ fn detect_image_mime(path: &Path) -> Option<&'static str> {
 }
 
 /// URL パーセントエンコード (`%20` 等) をデコードするヘルパー
-pub(crate) fn percent_decode_path(input: &str) -> String {
+pub fn percent_decode_path(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

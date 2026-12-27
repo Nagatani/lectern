@@ -6,6 +6,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
 import "../src-tauri/assets/export/page-slide.css";
+import exportPrintCss from "../src-tauri/assets/export/print.css?raw";
 import "../src-tauri/assets/export/slide-layouts.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
 import { EditHistory, type EditSelection, type HistoryStep } from "./edit-history";
@@ -2548,6 +2549,15 @@ function openWorkspaceSearch(): void {
 const elMissingImagesIndicator = document.getElementById("missing-images-indicator") as HTMLButtonElement | null;
 let currentMissingImages: string[] = [];
 
+/** `%E5%9B%B3.png` のように符号化されたパスを、表示用に元の文字へ戻す */
+function readablePath(src: string): string {
+  try {
+    return decodeURI(src);
+  } catch {
+    return src;
+  }
+}
+
 /** 見つからなかった画像の直後に、プレビュー専用の注意書きを挿入する（出力時は取り除く） */
 function markMissingImages(root: HTMLElement, missing: string[]): void {
   if (missing.length === 0) return;
@@ -2559,7 +2569,7 @@ function markMissingImages(root: HTMLElement, missing: string[]): void {
     const note = document.createElement("span");
     note.className = "preview-missing-image-note";
     note.setAttribute("role", "note");
-    note.textContent = `画像が見つかりません: ${src}`;
+    note.textContent = `画像が見つかりません: ${readablePath(src)}`;
     img.insertAdjacentElement("afterend", note);
   });
 }
@@ -2573,7 +2583,7 @@ function updateMissingImagesIndicator(missing: string[]): void {
 
 function showMissingImagesToast(title: string): void {
   if (currentMissingImages.length === 0) return;
-  const shown = currentMissingImages.slice(0, 5).join("\n");
+  const shown = currentMissingImages.slice(0, 5).map(readablePath).join("\n");
   const more = currentMissingImages.length > 5 ? `\nほか ${currentMissingImages.length - 5} 件` : "";
   showActionToast(title, `${shown}${more}\n（Markdown ファイルの場所からの相対パスで指定してください）`, {
     variant: "error",
@@ -2673,7 +2683,7 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
       actions.push({ label: "保存先を選び直す", onClick: () => void runExport(kind, { mode }) });
     }
     if (kind === "pdf") {
-      actions.push({ label: "印刷ダイアログで代用", onClick: () => window.print() });
+      actions.push({ label: "印刷ダイアログで代用", onClick: printPreview });
     }
     showActionToast(
       `${label}出力に失敗しました`,
@@ -2681,6 +2691,17 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
       { variant: "error", actions }
     );
   }
+}
+
+/** プレビューの内容だけを印刷する（画面まわりは styles.css の @media print で隠す） */
+function printPreview(): void {
+  const style = document.createElement("style");
+  style.media = "print";
+  const page = state.mode === "slide" ? "size: 1120px 630px; margin: 0;" : "size: A4 portrait; margin: 16mm 18mm;";
+  style.textContent = `@page { ${page} }\n${exportPrintCss}`;
+  document.head.append(style);
+  window.addEventListener("afterprint", () => style.remove(), { once: true });
+  window.print();
 }
 
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.userAgent);

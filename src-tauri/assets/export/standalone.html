@@ -288,6 +288,11 @@
       mask: var(--cb-icon-check) no-repeat center / contain;
       transform: scale(0);
     }
+    @media screen {
+      body.mode-slide:not(.mode-slideshow) .lecture-slide {
+        zoom: var(--slide-zoom, 1);
+      }
+    }
     @media (prefers-reduced-motion: no-preference) {
       .lecture-render-root input.task-list-checkbox::before {
         transition: transform 140ms ease;
@@ -409,6 +414,15 @@
     (function () {
       if (!document.body.classList.contains("mode-slide")) return;
       const slides = Array.from(document.querySelectorAll(".lecture-slide"));
+      // 画面の幅がスライドより狭いときは、全体が見える大きさに縮める（スライドショーは独自に拡大縮小する）
+      if (!document.body.classList.contains("mode-slideshow")) {
+        const fitToWindow = function () {
+          const zoom = Math.min(1, (document.documentElement.clientWidth - 32) / 1120);
+          document.documentElement.style.setProperty("--slide-zoom", String(Math.max(0.2, zoom)));
+        };
+        fitToWindow();
+        window.addEventListener("resize", fitToWindow);
+      }
       const liveRegion = document.getElementById("slide-live-region");
       if (slides.length <= 1) return;
       // 表示中（画面の中央に最も近い）のスライド。スクロールやページ内リンクで動いた後も、見えている位置から送る
