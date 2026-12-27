@@ -1,5 +1,6 @@
 mod backups;
 mod block_scan;
+mod code_colors;
 pub mod converter;
 pub mod embed;
 pub mod fs_ops;
@@ -545,6 +546,8 @@ fn compile_markdown(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| converter::frontmatter_theme(&markdown))
         .unwrap_or_else(|| "handout".to_string());
+    // 見つからないテーマ名は、表示と同じく既定のテーマとして扱う
+    let (effective_theme, _) = resolve_theme_css(workspace, Some(&effective_theme), None);
     let code_theme = themes::code_theme_for_theme(workspace, &effective_theme);
 
     // asset スコープに登録できたディレクトリ配下の画像だけを asset URL で参照し、
@@ -625,8 +628,14 @@ fn save_custom_theme(
     workspace_path: String,
     theme_id: String,
     css_content: String,
+    overwrite: bool,
 ) -> Result<ThemeInfo, String> {
-    save_custom_theme_file(Path::new(&workspace_path), &theme_id, &css_content)
+    save_custom_theme_file(
+        Path::new(&workspace_path),
+        &theme_id,
+        &css_content,
+        overwrite,
+    )
 }
 
 fn default_export_dir_and_filename(

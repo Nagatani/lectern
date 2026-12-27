@@ -1,10 +1,10 @@
+use crate::code_colors::code_highlight_theme;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Instant;
-use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
 
 use crate::block_scan::{scan_blocks, LineKind};
@@ -24,7 +24,6 @@ const INLINED_KATEX_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/katex_st
 /// syntect の構文定義・配色テーマは読み込みに数十 ms かかるため、プロセス内で 1 回だけ初期化して使い回す
 /// （プレビューは入力のたびに再コンパイルされるので、毎回ロードすると体感速度に直結する）
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
-static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompileResult {
@@ -307,17 +306,12 @@ pub fn compile_lecture_markdown_with_image_mode(
     let slide_count = ((if has_title_slide { 1 } else { 0 }) + body_slides.len()).max(1);
 
     let ss: &SyntaxSet = &SYNTAX_SET;
-    let ts: &ThemeSet = &THEME_SET;
     let effective_theme = active_theme
         .filter(|s| !s.trim().is_empty())
         .or(meta.theme.as_deref())
         .unwrap_or("handout");
     let code_theme = code_theme.unwrap_or_else(|| code_theme_for_theme(None, effective_theme));
-    let theme = if code_theme == CodeTheme::Light {
-        &ts.themes["InspiredGitHub"]
-    } else {
-        &ts.themes["base16-ocean.dark"]
-    };
+    let theme = code_highlight_theme(code_theme);
 
     let mut final_html = String::new();
     let mut renderer = MarkdownRenderer::new(RenderOptions {

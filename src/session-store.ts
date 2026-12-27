@@ -22,6 +22,8 @@ export interface SessionTab {
   slideIndex: number;
   /** 手動で選んだ表示モード（未選択なら省略） */
   mode?: RenderMode;
+  /** 手動で選んだテーマ（未選択なら省略） */
+  theme?: string;
 }
 
 export interface SessionState {
@@ -71,6 +73,7 @@ export function parseSession(raw: string | null): SessionState | null {
         scrollTop: toNonNegativeInt(r.scrollTop),
         slideIndex: toNonNegativeInt(r.slideIndex),
         ...(r.mode === "document" || r.mode === "slide" ? { mode: r.mode } : {}),
+        ...(typeof r.theme === "string" && r.theme ? { theme: r.theme } : {}),
       });
     }
     return {

@@ -82,7 +82,7 @@ import { restoreLectureStyles, scopeLectureStyles } from "./style-scope";
 import { interceptLinkClicks, type LinkTarget } from "./link-navigation";
 import { extractUpdaterNotes } from "./updater-notes";
 import { SessionStore, type SessionState } from "./session-store";
-import { frontmatterMode, type RenderMode } from "./render-mode";
+import { frontmatterMode, frontmatterTheme, type RenderMode } from "./render-mode";
 import {
   ExportHistory,
   exportKindLabel,
@@ -162,7 +162,6 @@ const state = {
   lastCompileResult: null as CompileResult | null,
   themes: [] as ThemeInfo[],
   currentThemeId: "handout",
-  inlineCustomCss: "",
 };
 
 // ============================================================================
@@ -184,6 +183,7 @@ const elWorkspacePathLabel = document.getElementById("workspace-path-label") as 
 const elCurrentFileIndicator = document.getElementById("current-file-indicator") as HTMLSpanElement | null;
 const elSaveStatusBadge = document.getElementById("save-status-badge") as HTMLButtonElement | null;
 const elActiveThemeIndicator = document.getElementById("active-theme-indicator") as HTMLElement;
+const btnClearInlineCss = document.getElementById("btn-clear-inline-css") as HTMLButtonElement;
 const elPreviewThemeStyle = document.getElementById("preview-theme-style") as HTMLStyleElement;
 
 const elWorkspaceGrid = document.getElementById("workspace-grid") as HTMLElement;
@@ -575,7 +575,7 @@ async function loadThemes(): Promise<void> {
     });
     state.themes = themes;
     renderThemeSelector();
-    applyLectureThemeToPreview(state.currentThemeId);
+    applyLectureThemeToPreview(themeForCurrentTab(elEditor.value));
   } catch (err) {
     console.warn("Failed to load themes:", err);
   }
@@ -594,6 +594,34 @@ function renderThemeSelector(): void {
   }
 }
 
+const DEFAULT_THEME_ID = "handout";
+/** タブごとに選んだテーマ（フロントマターの `theme:` が書き換えられたら、そちらに従う） */
+const tabThemes = new Map<string, string>();
+/** タブごとに「一時適用」したカスタム CSS */
+const tabInlineCss = new Map<string, string>();
+/** 編集中ファイルのフロントマター `theme:` */
+let lastFrontmatterTheme: string | null = null;
+
+function currentInlineCss(): string {
+  return tabInlineCss.get(currentTabKey()) ?? "";
+}
+
+function findTheme(id: string | null | undefined): ThemeInfo | undefined {
+  return id ? state.themes.find((t) => t.id.toLowerCase() === id.toLowerCase()) : undefined;
+}
+
+/** 表示・出力に使うテーマ: タブで選んだテーマ → フロントマター → 既定 */
+function themeForCurrentTab(markdown: string): string {
+  const key = currentTabKey();
+  const declared = frontmatterTheme(markdown);
+  if (declared !== lastFrontmatterTheme) {
+    lastFrontmatterTheme = declared;
+    tabThemes.delete(key);
+    tabInlineCss.delete(key);
+  }
+  return (findTheme(tabThemes.get(key)) ?? findTheme(declared))?.id ?? DEFAULT_THEME_ID;
+}
+
 function applyLectureThemeToPreview(themeId: string): void {
   const cleanId = themeId.trim().replace(/\.css$/i, "") || "default";
   const found =
@@ -608,13 +636,20 @@ function applyLectureThemeToPreview(themeId: string): void {
     selectLectureTheme.value = resolvedId;
   }
 
-  const combinedCss = state.inlineCustomCss
-    ? `${baseCss}\n/* Inline Custom CSS Override */\n${state.inlineCustomCss}`
+  const inlineCss = currentInlineCss();
+  const combinedCss = inlineCss
+    ? `${baseCss}\n/* Inline Custom CSS Override */\n${inlineCss}`
     : baseCss;
 
   elPreviewThemeStyle.textContent = combinedCss;
   elPreviewContent.setAttribute("data-lecture-theme", resolvedId);
-  elActiveThemeIndicator.textContent = `Theme: ${resolvedId}`;
+  const declared = lastFrontmatterTheme;
+  const unknown = declared !== null && state.themes.length > 0 && !findTheme(declared);
+  elActiveThemeIndicator.textContent = unknown
+    ? `Theme: ${resolvedId}（「${declared}」が見つかりません）`
+    : `Theme: ${resolvedId}`;
+  elActiveThemeIndicator.classList.toggle("status-warning", unknown);
+  btnClearInlineCss.hidden = !inlineCss;
 }
 
 /**
@@ -669,12 +704,15 @@ function openCustomThemeEditorModal(): void {
     state.themes.find((t) => t.id === state.currentThemeId) ?? state.themes[0];
   if (current) {
     inputThemeId.value = current.is_builtin ? `${current.id}-custom` : current.id;
-    textareaThemeCss.value = state.inlineCustomCss || current.css;
+    textareaThemeCss.value = currentInlineCss() || current.css;
   }
   modalThemeEditor.returnValue = "";
   modalThemeEditor.showModal();
   textareaThemeCss.focus();
 }
+
+/** 同名のテーマがあるときのエラーの先頭（themes.rs の THEME_EXISTS_PREFIX と同じ） */
+const THEME_EXISTS_PREFIX = "THEME_EXISTS:";
 
 async function handleThemeEditorModalClose(): Promise<void> {
   const action = modalThemeEditor.returnValue;
@@ -685,27 +723,51 @@ async function handleThemeEditorModalClose(): Promise<void> {
   const targetId = inputThemeId.value.trim().replace(/\.css$/i, "") || "custom-theme";
 
   if (action === "apply-only") {
-    state.inlineCustomCss = customCssText;
+    tabInlineCss.set(currentTabKey(), customCssText);
     applyLectureThemeToPreview(state.currentThemeId);
-    setStatus("カスタムCSSを現在のプレビューと出力に一時適用しました");
+    setStatus("カスタム CSS をこの資料のプレビューと出力に一時適用しました");
     return;
   }
 
   if (action === "save-theme") {
     try {
-      const saved = await invoke<ThemeInfo>("save_custom_theme", {
-        workspacePath: state.workspacePath,
-        themeId: targetId,
-        cssContent: customCssText,
-      });
-      state.inlineCustomCss = "";
-      state.currentThemeId = saved.id;
+      const save = (overwrite: boolean) =>
+        invoke<ThemeInfo>("save_custom_theme", {
+          workspacePath: state.workspacePath,
+          themeId: targetId,
+          cssContent: customCssText,
+          overwrite,
+        });
+      const editing = findTheme(state.currentThemeId);
+      let saved: ThemeInfo;
+      try {
+        saved = await save(editing?.is_builtin === false && editing.id === targetId);
+      } catch (err) {
+        if (!String(err).startsWith(THEME_EXISTS_PREFIX)) throw err;
+        const fileName = String(err).slice(THEME_EXISTS_PREFIX.length);
+        const confirmed = await confirmOverwrite(
+          `themes/${fileName} は既にあります。編集中の CSS で上書きしますか？`,
+          "同じ名前のテーマがあります",
+          "上書き保存"
+        );
+        if (!confirmed) {
+          // 編集した CSS を失わないよう、入力した内容のまま編集画面へ戻す
+          modalThemeEditor.showModal();
+          return;
+        }
+        saved = await save(true);
+      }
+      const key = currentTabKey();
+      tabInlineCss.delete(key);
+      tabThemes.set(key, saved.id);
       await loadThemes();
 
       if (checkboxSyncFrontmatter.checked) {
         updateMarkdownFrontmatterTheme(saved.id, true);
       }
-      setStatus(`カスタムテーマ themes/${saved.id}.css を保存し適用しました`);
+      void compileCurrentMarkdown();
+      scheduleBackupAndSession();
+      setStatus(`カスタムテーマ themes/${basenameFromPath(saved.file_path ?? `${saved.id}.css`)} を保存し適用しました`);
     } catch (err) {
       reportError("カスタムテーマを保存できませんでした", err);
     }
@@ -924,7 +986,7 @@ async function flushPendingCompile(): Promise<void> {
   if (compileTimer !== null) {
     window.clearTimeout(compileTimer);
     compileTimer = null;
-    await compileCurrentMarkdown(false);
+    await compileCurrentMarkdown();
     return;
   }
   if (activeCompilePromise) {
@@ -943,15 +1005,16 @@ function getCurrentBaseDir(): string | null {
   return state.workspacePath || null;
 }
 
-async function compileCurrentMarkdown(syncThemeFromFrontmatter = true): Promise<void> {
+async function compileCurrentMarkdown(): Promise<void> {
   const gen = ++compileGeneration;
   const markdown = elEditor.value;
+  const themeId = themeForCurrentTab(markdown);
   const task = (async () => {
     try {
       const res = await invoke<CompileResult>("compile_markdown", {
         markdown,
         mode: state.mode,
-        themeId: syncThemeFromFrontmatter ? null : state.currentThemeId,
+        themeId,
         baseDir: getCurrentBaseDir(),
         workspacePath: state.workspacePath || null,
       });
@@ -963,17 +1026,7 @@ async function compileCurrentMarkdown(syncThemeFromFrontmatter = true): Promise<
         state.currentSlideIndex = state.totalSlides - 1;
       }
 
-      // フロントマターに `theme: xxx` が記述されていれば自動連動
-      if (syncThemeFromFrontmatter && res.theme) {
-        const cleanFrontTheme = res.theme.trim().replace(/\.css$/i, "");
-        const matched = state.themes.find(
-          (t) => t.id.toLowerCase() === cleanFrontTheme.toLowerCase()
-        );
-        if (matched && matched.id !== state.currentThemeId) {
-          applyLectureThemeToPreview(matched.id);
-        }
-      }
-
+      applyLectureThemeToPreview(themeId);
       elPreviewContent.innerHTML = sanitizePreviewHtml(res.html);
       scopeLectureStyles(elPreviewContent);
       markMissingImages(elPreviewContent, res.missing_images ?? []);
@@ -1389,10 +1442,10 @@ async function saveTabAs(tabId: string): Promise<boolean> {
     }
     sessionStore.clearBackup(oldId);
     clearAutoSaveTimer(oldId);
-    for (const modes of [tabModes, tabShownModes]) {
-      const mode = modes.get(oldId);
-      if (mode) modes.set(pickedKey, mode);
-      if (isUntitledId(oldId)) modes.delete(oldId);
+    for (const perTab of [tabModes, tabShownModes, tabThemes, tabInlineCss] as Map<string, string>[]) {
+      const value = perTab.get(oldId);
+      if (value) perTab.set(pickedKey, value);
+      if (isUntitledId(oldId)) perTab.delete(oldId);
     }
     const moved = editorTabBar.assignTabPath(tabId, picked, newName);
     markTabSaved(pickedKey, content);
@@ -1498,6 +1551,7 @@ async function applyActiveTab(tab: EditorTabDocument | null): Promise<void> {
   tab.history ??= new EditHistory();
   setEditorBaseline(tab.content);
   lastFrontmatterMode = frontmatterMode(tab.content);
+  lastFrontmatterTheme = frontmatterTheme(tab.content);
   const tabMode = preferredRenderMode(tab.id, tab.content);
   applyRenderModeUi(tabMode);
   if (elCurrentFileIndicator) elCurrentFileIndicator.textContent = tab.fileName;
@@ -1649,11 +1703,12 @@ function setupFileExplorer(): FileExplorerController {
     onEntryRenamed: (oldPath, newPath, isDir) => {
       fileMtimes.rename(oldPath, newPath, isDir);
       exportHistory.rename(oldPath, newPath, isDir);
-      for (const [k, v] of [...tabModes]) {
-        const oldKey = normalizeTabPath(oldPath);
-        if (k === oldKey || (isDir && k.startsWith(oldKey + "/"))) {
-          tabModes.delete(k);
-          tabModes.set(normalizeTabPath(newPath) + k.slice(oldKey.length), v);
+      const oldKey = normalizeTabPath(oldPath);
+      for (const perTab of [tabModes, tabShownModes, tabThemes, tabInlineCss] as Map<string, string>[]) {
+        for (const [k, v] of [...perTab]) {
+          if (k !== oldKey && !(isDir && k.startsWith(oldKey + "/"))) continue;
+          perTab.delete(k);
+          perTab.set(normalizeTabPath(newPath) + k.slice(oldKey.length), v);
         }
       }
       sessionStore.renameBackup(oldPath, newPath, isDir);
@@ -1725,6 +1780,7 @@ function persistSession(): void {
       scrollTop: t.scrollTop,
       slideIndex: t.slideIndex,
       mode: tabModes.get(normalizeTabPath(t.filePath)),
+      theme: tabThemes.get(normalizeTabPath(t.filePath)),
     })),
     activePath: editorTabBar.getActiveTab()?.filePath ?? null,
   };
@@ -1754,6 +1810,7 @@ async function restoreSession(session: SessionState | null): Promise<void> {
       const missing: string[] = [];
       for (const saved of session.tabs) {
         if (saved.mode) tabModes.set(normalizeTabPath(saved.filePath), saved.mode);
+        if (saved.theme) tabThemes.set(normalizeTabPath(saved.filePath), saved.theme);
         const name = basenameFromPath(saved.filePath);
         if (!(await openFile(saved.filePath, name, { silentError: true }))) missing.push(name);
       }
@@ -2251,7 +2308,7 @@ async function runHandoutExport(options: HandoutOptions, outputPath?: string): P
       markdown: elEditor.value,
       handoutBodyHtml: buildHandoutBody(slides, options, title),
       themeId: state.currentThemeId,
-      customCss: state.inlineCustomCss || null,
+      customCss: currentInlineCss() || null,
       pageWidthMm: layout.pageWidthMm,
       pageHeightMm: layout.pageHeightMm,
       pageCount: Math.ceil(slides.length / perPage),
@@ -2526,7 +2583,7 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
       renderedBodyHtml,
       mode,
       themeId: state.currentThemeId,
-      customCss: state.inlineCustomCss || null,
+      customCss: currentInlineCss() || null,
       target: {
         outputPath: opts.outputPath ?? null,
         suggestedPath: previous?.kind === kind ? previous.outputPath : null,
@@ -2664,7 +2721,7 @@ async function startSlideshowFlow(): Promise<void> {
       markdown: elEditor.value,
       renderedBodyHtml,
       themeId: state.currentThemeId,
-      customCss: state.inlineCustomCss || null,
+      customCss: currentInlineCss() || null,
       startSlide: startIndex + 1,
     });
     setStatus(`スライド ${startIndex + 1} からスライドショーをブラウザで開きました（F キーで全画面、P キーで発表者ビュー）`);
@@ -3133,12 +3190,22 @@ function bindEvents(): void {
   // Lecture CSS Theme selector & custom CSS editor
   selectLectureTheme.addEventListener("change", () => {
     const selectedId = selectLectureTheme.value;
-    state.inlineCustomCss = "";
-    applyLectureThemeToPreview(selectedId);
     // フロントマターに既に `theme:` がある場合は自動で書き換え同期する
     updateMarkdownFrontmatterTheme(selectedId, false);
-    void compileCurrentMarkdown(false);
+    lastFrontmatterTheme = frontmatterTheme(elEditor.value);
+    tabInlineCss.delete(currentTabKey());
+    tabThemes.set(currentTabKey(), selectedId);
+    applyLectureThemeToPreview(selectedId);
+    void compileCurrentMarkdown();
+    scheduleBackupAndSession();
     setStatus(`資料テーマを「${selectedId}」に切り替えました`);
+  });
+
+  btnClearInlineCss.addEventListener("click", () => {
+    tabInlineCss.delete(currentTabKey());
+    applyLectureThemeToPreview(state.currentThemeId);
+    elActiveThemeIndicator.focus();
+    setStatus("一時適用していたカスタム CSS を解除しました");
   });
 
   // テーマ ID の欄での Enter で、意図せず適用・保存されないようにする
@@ -3410,7 +3477,7 @@ function togglePreviewVisibility(force?: boolean): void {
   applyLayoutState();
   saveLayoutState();
   if (wasHidden && layoutState.previewVisible) {
-    void compileCurrentMarkdown(false);
+    void compileCurrentMarkdown();
   }
   setStatus(
     layoutState.previewVisible

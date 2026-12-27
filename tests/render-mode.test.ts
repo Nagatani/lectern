@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { frontmatterMode, yamlScalar } from "../src/render-mode.ts";
+import { frontmatterMode, frontmatterTheme, yamlScalar } from "../src/render-mode.ts";
 
 test("reads mode from frontmatter", () => {
   assert.equal(frontmatterMode("---\ntitle: x\nmode: slide\n---\n# A"), "slide");
@@ -22,4 +22,11 @@ test("drops quotes and trailing comments", () => {
   assert.equal(yamlScalar("C# 入門"), "C# 入門");
   assert.equal(yamlScalar("'It''s'"), "It's");
   assert.equal(yamlScalar("#fff # 白"), "#fff");
+});
+
+test("reads the theme id declared in the frontmatter", () => {
+  assert.equal(frontmatterTheme("---\ntitle: a\ntheme: midnight.css  # 暗い\n---\n"), "midnight");
+  assert.equal(frontmatterTheme('---\r\nTheme: "my theme"\r\n---\r\n'), "my theme");
+  assert.equal(frontmatterTheme("---\ntheme:\n---\n"), null);
+  assert.equal(frontmatterTheme("---\nnested:\n  theme: a\n---\ntheme: b\n"), null);
 });
