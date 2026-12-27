@@ -42,6 +42,10 @@ export interface EditorTabDocument {
   history?: EditHistory;
   /** The file was deleted, moved or renamed by another application. */
   isMissing?: boolean;
+  /** Content of the file as last read or written; undoing back to it makes the tab clean again. */
+  savedContent?: string;
+  /** Where an untitled document used to be saved (the file is gone, or the name now belongs to another file). */
+  originalPath?: string;
 }
 
 export interface EditorTabSnapshot {
@@ -74,6 +78,8 @@ export interface EditorTabBarDeps {
   onConfirmCloseDirty?: (tab: EditorTabDocument) => Promise<"save" | "discard" | "cancel">;
   /** Called to persist a specific tab's content to disk (used when closing a dirty tab with "save"). */
   onSaveTab?: (tab: EditorTabDocument) => Promise<boolean>;
+  /** Called for every tab that has been closed, for whatever reason. */
+  onTabClosed?: (tab: EditorTabDocument) => void;
   /** Called when the user clicks the `+` new file button on the tab bar. */
   onNewFile?: () => void;
   /** Called when tab list or dirty state changes (e.g. for window title or status). */
@@ -95,6 +101,8 @@ export interface EditorTabBarController {
   adoptUntitledTab: (snapshot: EditorTabSnapshot, fileName?: string) => EditorTabDocument;
   /** Points a tab at another file (first save of an untitled document, or "save as"). */
   assignTabPath: (tabId: string, filePath: string, fileName: string) => EditorTabDocument | null;
+  /** Turns a tab into an unsaved untitled document, because its path now belongs to another file. */
+  detachTab: (tabId: string) => { oldId: string; tab: EditorTabDocument } | null;
   /** Activate a tab by ID (saving the outgoing active tab's snapshot first). */
   activateTab: (tabId: string, currentSnapshot?: EditorTabSnapshot) => EditorTabDocument | null;
   /** Cycle to next (+1) or previous (-1) tab. */
@@ -219,6 +227,7 @@ export function openTabInState(
     filePath,
     fileName,
     content,
+    savedContent: content,
     isDirty: false,
     scrollTop: 0,
     scrollLeft: 0,
@@ -335,6 +344,21 @@ export function renameEntryInTabState(
   });
 
   return { tabs: nextTabs, activeTabId: nextActiveId };
+}
+
+/**
+ * IDs of the tabs whose path would be taken over by renaming `oldPath` to `newPath`.
+ * Such a tab shows a file that no longer exists, but may still hold unsaved edits.
+ */
+export function renameCollisions(
+  state: EditorTabState,
+  oldPath: string,
+  newPath: string,
+  isDir: boolean
+): string[] {
+  const after = renameEntryInTabState(state, oldPath, newPath, isDir).tabs;
+  const taken = new Set(after.filter((t, i) => t.id !== state.tabs[i].id).map((t) => t.id));
+  return state.tabs.filter((t, i) => after[i].id === t.id && taken.has(t.id)).map((t) => t.id);
 }
 
 /**
@@ -731,6 +755,14 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
     }
   };
 
+  /** Runs a state change that may remove tabs, and reports the ones that are gone. */
+  const replaceState = (next: EditorTabState): void => {
+    const kept = new Set(next.tabs.map((t) => t.id));
+    const closed = state.tabs.filter((t) => !kept.has(t.id));
+    state = next;
+    for (const tab of closed) deps.onTabClosed?.(tab);
+  };
+
   const controller: EditorTabBarController = {
     openOrActivateTab(filePath, fileName, content, currentSnapshot) {
       const { nextState, tab } = openTabInState(
@@ -771,11 +803,30 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       target.filePath = filePath;
       target.fileName = fileName;
       target.isMissing = false;
+      target.originalPath = undefined;
       if (oldId !== newId) renamedIds.set(oldId, newId);
       if (state.activeTabId === oldId) state = { ...state, activeTabId: newId };
       render();
       notifyChange();
       return target;
+    },
+
+    detachTab(tabId) {
+      const target = findTab(tabId);
+      if (!target || isUntitledId(target.id)) return null;
+      const oldId = target.id;
+      const { id } = nextUntitled(state.tabs);
+      target.originalPath = target.filePath;
+      target.id = id;
+      target.filePath = "";
+      target.isMissing = false;
+      target.isDirty = true;
+      target.savedContent = undefined;
+      renamedIds.set(oldId, id);
+      if (state.activeTabId === oldId) state = { ...state, activeTabId: id };
+      render();
+      notifyChange();
+      return { oldId, tab: target };
     },
 
     activateTab(tabId, currentSnapshot) {
@@ -816,7 +867,7 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
 
       const closingId = findTab(tabId)?.id ?? tabId;
       const { nextState, activeChanged, nextActive } = closeTabInState(state, closingId);
-      state = nextState;
+      replaceState(nextState);
       render();
       notifyChange();
       if (activeChanged) {
@@ -857,7 +908,7 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
 
     clearAllTabs() {
       closeContextMenu();
-      state = { tabs: [], activeTabId: null };
+      replaceState({ tabs: [], activeTabId: null });
       render();
       notifyChange();
     },
@@ -910,7 +961,7 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
         deletedPath,
         isDir
       );
-      state = nextState;
+      replaceState(nextState);
       render();
       notifyChange();
       if (activeChanged) {

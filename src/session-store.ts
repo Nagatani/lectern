@@ -24,6 +24,8 @@ export interface SessionTab {
   mode?: RenderMode;
   /** 手動で選んだテーマ（未選択なら省略） */
   theme?: string;
+  /** そのテーマを選んだときのフロントマターの `theme:`（指定がなければ省略） */
+  themeFor?: string;
 }
 
 export interface SessionState {
@@ -38,6 +40,8 @@ export interface BackupEntry {
   savedAt: number;
   /** Disk mtime of the version the edits were based on (absent when unknown). */
   baseMtime?: number;
+  /** Where an untitled document used to be saved. */
+  originalPath?: string;
 }
 
 /** Where backups are kept: one record per document, in the app's data folder. */
@@ -74,6 +78,7 @@ export function parseSession(raw: string | null): SessionState | null {
         slideIndex: toNonNegativeInt(r.slideIndex),
         ...(r.mode === "document" || r.mode === "slide" ? { mode: r.mode } : {}),
         ...(typeof r.theme === "string" && r.theme ? { theme: r.theme } : {}),
+        ...(typeof r.themeFor === "string" && r.themeFor ? { themeFor: r.themeFor } : {}),
       });
     }
     return {
@@ -93,6 +98,7 @@ function parseBackup(value: unknown): BackupEntry | null {
     content: e.content,
     savedAt: e.savedAt,
     ...(typeof e.baseMtime === "number" ? { baseMtime: e.baseMtime } : {}),
+    ...(typeof e.originalPath === "string" && e.originalPath ? { originalPath: e.originalPath } : {}),
   };
 }
 
@@ -179,11 +185,17 @@ export class SessionStore {
     return parseSession(this.store?.getItem(SESSION_STORAGE_KEY) ?? null);
   }
 
-  setBackup(filePath: string, content: string, baseMtime: number | null = null, now = Date.now()): void {
+  setBackup(
+    filePath: string,
+    content: string,
+    baseMtime: number | null = null,
+    now = Date.now(),
+    originalPath?: string
+  ): void {
     if (!filePath) return;
     const key = normalizePath(filePath);
     if (this.backups.get(key)?.content === content) return;
-    this.put(key, { content, savedAt: now, ...(baseMtime !== null ? { baseMtime } : {}) });
+    this.put(key, { content, savedAt: now, ...(baseMtime !== null ? { baseMtime } : {}), ...(originalPath ? { originalPath } : {}) });
   }
 
   clearBackup(filePath: string, isDir = false): void {
