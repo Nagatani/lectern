@@ -396,6 +396,8 @@ interface ActionToastOptions {
   actions?: ToastAction[];
   /** エラー通知は自動で消さない */
   variant?: "info" | "error";
+  /** 自動で消さずに、閉じるまで残す */
+  sticky?: boolean;
 }
 
 function showExportToast(title: string, message: string, outputPath: string): void {
@@ -522,7 +524,7 @@ function showActionToast(title: string, message: string, opts: ActionToastOption
 
   const scheduleDismiss = (delayMs = 6500): void => {
     clearTimer();
-    if (isHovered || isFocused || dismissed || isError) return;
+    if (isHovered || isFocused || dismissed || isError || opts.sticky) return;
     dismissTimer = window.setTimeout(() => {
       dismiss(false);
     }, delayMs);
@@ -3354,7 +3356,8 @@ function updateScrollSyncToggleUI(enabled: boolean): void {
   if (!btnToggleScrollSync) return;
   btnToggleScrollSync.classList.toggle("active", enabled);
   btnToggleScrollSync.setAttribute("aria-pressed", String(enabled));
-  btnToggleScrollSync.textContent = enabled ? "追従同期: ON" : "追従同期: OFF";
+  const state = btnToggleScrollSync.querySelector(".scroll-sync-state");
+  if (state) state.textContent = enabled ? ": ON" : ": OFF";
   btnToggleScrollSync.title = enabled
     ? "プレビューのスクロール追従: ON（クリックでOFF）"
     : "プレビューのスクロール追従: OFF（クリックでON）";
@@ -3498,6 +3501,72 @@ function saveLayoutState(): void {
   } catch (_) {}
 }
 
+const MIN_SIDEBAR_PX = 160;
+const MIN_PREVIEW_PX = 260;
+const MIN_EDITOR_PX = 260;
+const RESIZER_PX = 6;
+
+/** 保存した幅を、エディタの最小幅が残るように今のウィンドウへ収めた値にする */
+function effectivePaneWidths(): { sidebar: number; preview: number; total: number } {
+  const total = elWorkspaceGrid.clientWidth || window.innerWidth;
+  const { sidebarVisible, previewVisible } = layoutState;
+  const room =
+    total - MIN_EDITOR_PX - (sidebarVisible ? RESIZER_PX : 0) - (previewVisible ? RESIZER_PX : 0);
+  const sidebarMax = room - (previewVisible ? MIN_PREVIEW_PX : 0);
+  const sidebar = sidebarVisible
+    ? Math.max(MIN_SIDEBAR_PX, Math.min(layoutState.sidebarWidthPx, sidebarMax))
+    : 0;
+  const preview = previewVisible
+    ? Math.max(MIN_PREVIEW_PX, Math.min((layoutState.previewWidthPct / 100) * total, room - sidebar))
+    : 0;
+  return { sidebar, preview, total };
+}
+
+function applyPaneWidths(): void {
+  const { sidebar, preview, total } = effectivePaneWidths();
+  if (sidebar > 0) {
+    elWorkspaceGrid.style.setProperty("--sidebar-width", `${Math.round(sidebar)}px`);
+    elResizerSidebar.setAttribute("aria-valuemin", String(MIN_SIDEBAR_PX));
+    elResizerSidebar.setAttribute("aria-valuemax", "520");
+    elResizerSidebar.setAttribute("aria-valuenow", String(Math.round(sidebar)));
+    elResizerSidebar.setAttribute("aria-valuetext", `${Math.round(sidebar)} ピクセル`);
+  }
+  if (preview > 0) {
+    const pct = Math.round((preview / total) * 100);
+    elWorkspaceGrid.style.setProperty("--preview-width", `${Math.floor(preview)}px`);
+    elResizerPreview.setAttribute("aria-valuemin", "20");
+    elResizerPreview.setAttribute("aria-valuemax", "78");
+    elResizerPreview.setAttribute("aria-valuenow", String(pct));
+    elResizerPreview.setAttribute("aria-valuetext", `画面幅の ${pct}%`);
+  }
+}
+
+/** 境界線の操作で幅を変える。今のウィンドウに収まらない分は保存しない */
+function setPaneWidth(change: { sidebarPx?: number; previewPct?: number }): void {
+  const saved = { ...layoutState };
+  const before = effectivePaneWidths();
+  if (change.sidebarPx !== undefined) {
+    layoutState.sidebarWidthPx = Math.min(520, Math.max(MIN_SIDEBAR_PX, change.sidebarPx));
+    // もう一方のペインは、今見えている幅より縮めない
+    const { total } = effectivePaneWidths();
+    const previewNow = layoutState.previewVisible ? elPanePreview.getBoundingClientRect().width : 0;
+    const max = total - previewNow - MIN_EDITOR_PX - RESIZER_PX * 2;
+    layoutState.sidebarWidthPx = Math.max(MIN_SIDEBAR_PX, Math.min(layoutState.sidebarWidthPx, max));
+  }
+  if (change.previewPct !== undefined) {
+    layoutState.previewWidthPct = Math.min(78, Math.max(20, change.previewPct));
+    const { preview, total } = effectivePaneWidths();
+    layoutState.previewWidthPct = Math.min(78, Math.max(20, (preview / total) * 100));
+  }
+  // これ以上動かせないときは、広いウィンドウで使う幅の設定をそのまま残す
+  const after = effectivePaneWidths();
+  if (Math.abs(after.sidebar - before.sidebar) < 1 && Math.abs(after.preview - before.preview) < 1) {
+    layoutState.sidebarWidthPx = saved.sidebarWidthPx;
+    layoutState.previewWidthPct = saved.previewWidthPct;
+  }
+  applyPaneWidths();
+}
+
 function applyLayoutState(): void {
   elPaneSidebar.hidden = !layoutState.sidebarVisible;
   elResizerSidebar.hidden = !layoutState.sidebarVisible;
@@ -3505,11 +3574,7 @@ function applyLayoutState(): void {
   elPanePreview.hidden = !layoutState.previewVisible;
   elResizerPreview.hidden = !layoutState.previewVisible;
 
-  elWorkspaceGrid.style.setProperty("--sidebar-width", `${Math.round(layoutState.sidebarWidthPx)}px`);
-  elWorkspaceGrid.style.setProperty(
-    "--preview-width",
-    `${layoutState.previewWidthPct.toFixed(2)}%`
-  );
+  applyPaneWidths();
 
   btnToggleSidebar.classList.toggle("active", layoutState.sidebarVisible);
   btnToggleSidebar.setAttribute("aria-pressed", String(layoutState.sidebarVisible));
@@ -3622,6 +3687,8 @@ function setupPaneLayoutAndResizers(): void {
     }
   });
 
+  new ResizeObserver(() => applyPaneWidths()).observe(elWorkspaceGrid);
+
   // 1. Left Resizer (Sidebar width in px)
   let draggingSidebar = false;
   elResizerSidebar.addEventListener("pointerdown", (e) => {
@@ -3634,13 +3701,7 @@ function setupPaneLayoutAndResizers(): void {
   elResizerSidebar.addEventListener("pointermove", (e) => {
     if (!draggingSidebar) return;
     const gridRect = elWorkspaceGrid.getBoundingClientRect();
-    const previewActualW = layoutState.previewVisible
-      ? elPanePreview.getBoundingClientRect().width
-      : 0;
-    const maxAllowed = Math.min(520, Math.max(160, gridRect.width - previewActualW - 260));
-    const nextWidth = Math.min(maxAllowed, Math.max(160, e.clientX - gridRect.left));
-    layoutState.sidebarWidthPx = nextWidth;
-    elWorkspaceGrid.style.setProperty("--sidebar-width", `${Math.round(nextWidth)}px`);
+    setPaneWidth({ sidebarPx: e.clientX - gridRect.left });
   });
 
   const endSidebarDrag = () => {
@@ -3663,13 +3724,11 @@ function setupPaneLayoutAndResizers(): void {
   elResizerSidebar.addEventListener("keydown", (e) => {
     if (e.key === "ArrowLeft") {
       e.preventDefault();
-      layoutState.sidebarWidthPx = Math.max(160, layoutState.sidebarWidthPx - 20);
-      applyLayoutState();
+      setPaneWidth({ sidebarPx: effectivePaneWidths().sidebar - 20 });
       saveLayoutState();
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
-      layoutState.sidebarWidthPx = Math.min(520, layoutState.sidebarWidthPx + 20);
-      applyLayoutState();
+      setPaneWidth({ sidebarPx: effectivePaneWidths().sidebar + 20 });
       saveLayoutState();
     }
   });
@@ -3688,19 +3747,7 @@ function setupPaneLayoutAndResizers(): void {
     const gridRect = elWorkspaceGrid.getBoundingClientRect();
     if (gridRect.width <= 0) return;
 
-    const sidebarActualW = layoutState.sidebarVisible
-      ? elPaneSidebar.getBoundingClientRect().width
-      : 0;
-    const minPreviewPx = 260;
-    const maxPreviewPx = Math.max(minPreviewPx, gridRect.width - sidebarActualW - 260);
-    const desiredPx = Math.min(maxPreviewPx, Math.max(minPreviewPx, gridRect.right - e.clientX));
-    const pct = (desiredPx / gridRect.width) * 100;
-
-    layoutState.previewWidthPct = Math.min(78, Math.max(20, pct));
-    elWorkspaceGrid.style.setProperty(
-      "--preview-width",
-      `${layoutState.previewWidthPct.toFixed(2)}%`
-    );
+    setPaneWidth({ previewPct: ((gridRect.right - e.clientX) / gridRect.width) * 100 });
   });
 
   const endPreviewDrag = () => {
@@ -3723,13 +3770,13 @@ function setupPaneLayoutAndResizers(): void {
   elResizerPreview.addEventListener("keydown", (e) => {
     if (e.key === "ArrowLeft") {
       e.preventDefault();
-      layoutState.previewWidthPct = Math.min(78, layoutState.previewWidthPct + 3);
-      applyLayoutState();
+      const { preview, total } = effectivePaneWidths();
+      setPaneWidth({ previewPct: (preview / total) * 100 + 3 });
       saveLayoutState();
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
-      layoutState.previewWidthPct = Math.max(20, layoutState.previewWidthPct - 3);
-      applyLayoutState();
+      const { preview, total } = effectivePaneWidths();
+      setPaneWidth({ previewPct: (preview / total) * 100 - 3 });
       saveLayoutState();
     }
   });
@@ -4095,20 +4142,52 @@ async function setupUnsavedCloseGuard(): Promise<void> {
 // Self-Updater (GitHub Releases: https://github.com/Nagatani/lectern)
 // ============================================================================
 
+const SKIPPED_UPDATE_STORAGE_KEY = "lectern-skipped-update-v1";
+
+function openUpdaterModal(): void {
+  if (modalUpdater.open) return;
+  modalUpdater.returnValue = "";
+  modalUpdater.showModal();
+}
+
+/** 自動確認で見つかった更新は、入力や操作を止めない通知で知らせる */
+function notifyUpdateAvailable(version: string): void {
+  if (modalUpdater.open || localStorage.getItem(SKIPPED_UPDATE_STORAGE_KEY) === version) return;
+  showActionToast(
+    `新しいバージョン v${version} があります`,
+    "都合のよいときに更新できます。「ヘルプ」→「アップデートを確認...」からも開けます。",
+    {
+      sticky: true,
+      actions: [
+        { label: "内容を見る", onClick: openUpdaterModal },
+        {
+          label: "このバージョンは通知しない",
+          onClick: () => localStorage.setItem(SKIPPED_UPDATE_STORAGE_KEY, version),
+        },
+      ],
+    }
+  );
+}
+
 async function checkForUpdatesFlow(manual: boolean): Promise<void> {
+  // 開発版で更新すると、ビルドの出力先がリリース版で置き換わってしまう
+  const supported = await invoke<boolean>("updates_supported").catch(() => false);
+  if (!supported && !manual) return;
+
   if (manual) {
     pendingUpdate = null;
-    elUpdaterTitle.textContent = "アップデートの確認";
-    elUpdaterMessage.textContent =
-      "GitHub Releases (Nagatani/lectern) の最新バージョンを確認しています...";
+    elUpdaterTitle.textContent = supported ? "アップデートの確認" : "開発版では更新を確認しません";
+    elUpdaterMessage.textContent = supported
+      ? "GitHub Releases (Nagatani/lectern) の最新バージョンを確認しています..."
+      : "ソースコードからビルドした開発版のため、アプリ内の更新は使えません。";
     elUpdaterNotes.hidden = true;
     elUpdaterNotes.textContent = "";
     elUpdaterProgressWrap.hidden = true;
     btnUpdaterInstall.hidden = true;
     btnUpdaterInstall.disabled = true;
     btnUpdaterClose.textContent = "閉じる";
-    modalUpdater.returnValue = "";
-    modalUpdater.showModal();
+    openUpdaterModal();
+    if (!supported) return;
   }
 
   try {
@@ -4129,10 +4208,7 @@ async function checkForUpdatesFlow(manual: boolean): Promise<void> {
       btnUpdaterInstall.disabled = false;
       btnUpdaterClose.textContent = "あとで";
       setStatus(`新しいバージョン v${update.version} が見つかりました`);
-      if (!modalUpdater.open) {
-        modalUpdater.returnValue = "";
-        modalUpdater.showModal();
-      }
+      if (!manual) notifyUpdateAvailable(update.version);
     } else {
       pendingUpdate = null;
       btnUpdaterInstall.hidden = true;

@@ -1007,6 +1007,12 @@ async fn search_workspace(
     .map_err(|e| format!("検索に失敗しました: {}", e))?
 }
 
+/// アプリ内の更新を使えるか。開発版（デバッグビルド）で更新すると、ビルドの出力先がリリース版で置き換わる
+#[tauri::command]
+fn updates_supported() -> bool {
+    !cfg!(debug_assertions)
+}
+
 /// 現在の Markdown をスライドショー HTML として一時フォルダに書き出し、既定のブラウザで開く。
 /// `start_slide` は 1 始まりのスライド番号（発表を始める位置）
 #[tauri::command]
@@ -1598,6 +1604,7 @@ pub fn run() {
             );
         })
         .invoke_handler(tauri::generate_handler![
+            updates_supported,
             get_default_workspace,
             get_parent_directory,
             inspect_dropped_path,

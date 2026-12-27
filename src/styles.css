@@ -138,6 +138,57 @@ body {
   flex-shrink: 0;
 }
 
+/* 狭いウィンドウでは、右側のボタンが画面外に出ないように詰める */
+.toolbar-right {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.toolbar-right .theme-select {
+  flex: 0 1 auto;
+  min-width: 104px;
+  text-overflow: ellipsis;
+}
+
+.toolbar-right > .chip-btn {
+  flex-shrink: 0;
+}
+
+@media (max-width: 1240px) {
+  .toolbar {
+    gap: 6px;
+    padding: 0 8px;
+  }
+
+  .toolbar .toolbar-wide-only {
+    display: none;
+  }
+
+  .toolbar-left,
+  .toolbar-center,
+  .toolbar-right,
+  .toolbar .slide-nav {
+    gap: 4px;
+  }
+
+  .toolbar .slide-nav {
+    margin-left: 2px;
+    padding-left: 6px;
+  }
+
+  .toolbar .segment-btn {
+    padding: 5px 8px;
+  }
+
+  .toolbar .btn-icon {
+    padding: 5px;
+  }
+
+  .toolbar .chip-btn {
+    padding: 3px 7px;
+  }
+}
+
 .brand {
   display: flex;
   align-items: center;
