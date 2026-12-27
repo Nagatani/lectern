@@ -1,8 +1,11 @@
 mod backups;
+mod block_scan;
 pub mod converter;
 pub mod embed;
 pub mod fs_ops;
 mod heading_ids;
+mod html_tags;
+mod markdown;
 pub mod pdf;
 pub mod search;
 mod slide_layout;

@@ -363,6 +363,11 @@ body.mode-document .lecture-render-root[data-lecture-theme="handout"],
   border-left-color: #d97706 !important;
 }
 
+.lecture-render-root[data-lecture-theme="handout"] .callout-caution {
+  background-color: #fef2f2 !important;
+  border-left-color: #dc2626 !important;
+}
+
 /* インラインコードとコードブロックの可読性保証 */
 .lecture-render-root[data-lecture-theme="handout"] pre,
 .lecture-render-root[data-lecture-theme="handout"] code,
@@ -450,7 +455,8 @@ body.mode-document .lecture-render-root[data-lecture-theme="handout"],
 
 .lecture-render-root[data-lecture-theme="handout"] .mermaid-container svg {
   display: inline-block !important;
-  max-width: 100% !important;
+  /* Mermaid が図の本来の幅を max-width に指定するので、!important を付けない */
+  max-width: 100%;
   height: auto !important;
 }
 

@@ -158,6 +158,34 @@ describe("outline-and-sync: filterHeadings", () => {
   });
 });
 
+describe("outline-and-sync: block structure shared with the converter", () => {
+  const texts = (md: string, slideMode = false) =>
+    extractMarkdownHeadings(md, { slideMode }).map((h) => `${h.level}:${h.text}@${h.line}`);
+
+  it("finds Setext headings and skips comments and math", () => {
+    assert.deepEqual(texts("タイトル\n===\n\n<!--\n# 中\n-->\n\n$$\n# x\n$$\n\n## 本文\n"), [
+      "1:タイトル@1",
+      "2:本文@12",
+    ]);
+    assert.deepEqual(texts("a\n---\n\n- x\n---\n"), ["2:a@1"]);
+    assert.deepEqual(texts("a\n---\nb\n----\n", true), ["2:b@3"]);
+  });
+
+  it("shows heading text without markup", () => {
+    assert.deepEqual(texts("# **太字** と [リンク](https://a.b/c_(d)) `a*b*` snake_case_x\n## 終わり ##\n"), [
+      "1:太字 と リンク a*b* snake_case_x@1",
+      "2:終わり@2",
+    ]);
+  });
+
+  it("does not split slides inside comments, callouts or list fences", () => {
+    const md =
+      "# A\n<!--\n---\n-->\n> [!NOTE]\n> ---\n1. ```sh\n   ls\n   ```\n$$\na\n\nb\n$$\n---\n# B\n";
+    assert.equal(getSlideIndexAtCursor(md, md.indexOf("ls")), 0);
+    assert.equal(getSlideIndexAtCursor(md, md.indexOf("# B")), 1);
+  });
+});
+
 describe("outline-and-sync: getSlideIndexAtCursor", () => {
   it("returns 0 for empty or single-slide documents and clamps out-of-range offsets", () => {
     assert.equal(getSlideIndexAtCursor("", 0), 0);

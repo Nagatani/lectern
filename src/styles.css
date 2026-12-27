@@ -1207,6 +1207,11 @@ body.is-resizing * {
   overflow-y: auto;
 }
 
+/* 1 枚に収まらない内容を縮めず、本来の高さのままスクロールで見せる（出力した HTML と同じ） */
+.lecture-slide > * {
+  flex-shrink: 0;
+}
+
 .lecture-slide.hidden-slide {
   display: none;
 }
@@ -1432,6 +1437,24 @@ body.is-resizing * {
 }
 .callout-warning {
   border-left-color: #f59e0b;
+}
+.callout-caution {
+  border-left-color: #ef4444;
+}
+
+/* Footnotes ([^1]) */
+.footnotes {
+  margin-top: 2em;
+  padding-top: 0.6em;
+  border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  font-size: 0.88em;
+}
+.lecture-slide .footnotes {
+  margin-top: auto;
+  font-size: 0.75em;
+}
+.footnote-ref a, .footnote-back {
+  text-decoration: none;
 }
 
 /* Embedded Images (Never overflow content width) */

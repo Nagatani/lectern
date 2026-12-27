@@ -7,6 +7,7 @@
 //! 走査・書き換えはネットワークに依存しない純粋な関数として実装し、取得処理だけを `fetch_remote_resources` に分離する。
 
 use crate::converter::percent_decode_path;
+use crate::html_tags::rewrite_img_srcs;
 use base64::Engine;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -149,39 +150,6 @@ fn rewrite_style_block_urls(html: &str, f: &mut dyn FnMut(&str) -> Option<String
             f,
         ));
         rest = &rest[content_start + content_len..];
-    }
-
-    out.push_str(rest);
-    out
-}
-
-/// HTML 中の `<img ... src="...">` の値を書き換える
-fn rewrite_img_srcs(html: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-
-    while let Some(idx) = rest.find("<img") {
-        let tag_start = &rest[idx..];
-        let Some(tag_end) = tag_start.find('>') else {
-            break;
-        };
-        let tag = &tag_start[..=tag_end];
-        out.push_str(&rest[..idx]);
-
-        let replaced = ["src=\"", "src='"].into_iter().find_map(|p| {
-            let attr = find_attr(tag, p)?;
-            let value_start = attr + p.len();
-            let value_len = tag[value_start..].find(&p[p.len() - 1..])?;
-            let new_value = f(tag[value_start..value_start + value_len].trim())?;
-            Some(format!(
-                "{}{}{}",
-                &tag[..value_start],
-                new_value,
-                &tag[value_start + value_len..]
-            ))
-        });
-        out.push_str(replaced.as_deref().unwrap_or(tag));
-        rest = &tag_start[tag_end + 1..];
     }
 
     out.push_str(rest);

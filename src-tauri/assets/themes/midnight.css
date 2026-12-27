@@ -86,6 +86,7 @@
 .lecture-render-root .callout-tip { border-left-color: #34d399 !important; }
 .lecture-render-root .callout-important { border-left-color: #a78bfa !important; }
 .lecture-render-root .callout-warning { border-left-color: #fbbf24 !important; }
+.lecture-render-root .callout-caution { border-left-color: #f87171 !important; }
 .lecture-render-root .code-block-wrapper { border-color: #334155 !important; }
 .lecture-render-root .code-block-header {
   background-color: #0b1120 !important;

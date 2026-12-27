@@ -1,20 +1,20 @@
 use base64::Engine;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Instant;
 use syntect::highlighting::ThemeSet;
-use syntect::html::highlighted_html_for_string;
 use syntect::parsing::SyntaxSet;
 
+use crate::block_scan::{scan_blocks, LineKind};
 use crate::heading_ids::assign_heading_ids;
+use crate::html_tags::rewrite_img_srcs;
+use crate::markdown::{MarkdownRenderer, RenderOptions};
 use crate::slide_layout::{
     background_section_attrs, column_template, cover_background, cover_color_attrs, cover_variant,
-    extract_background, extract_directives, render_background, render_cover_body,
-    rewrite_image_keywords, split_columns, CoverOptions, CoverText, DirectiveState,
-    SlideDirectives,
+    extract_background, extract_directives, render_background, render_cover_body, split_columns,
+    CoverOptions, CoverText, DirectiveState, SlideDirectives,
 };
 use crate::themes::{code_theme_for_theme, code_theme_from_css, CodeTheme};
 
@@ -288,7 +288,13 @@ pub fn compile_lecture_markdown_with_image_mode(
     } else {
         strip_duplicate_title_heading(&body_md, &meta.title)
     };
-    let preprocessed = preprocess_pagebreaks(&preprocess_callouts(&body_md));
+    // 発表者向けのノートは、配布するドキュメントには含めない（スライド形式では 1 枚ごとに取り出す）
+    let body_md = if mode == "slide" {
+        body_md
+    } else {
+        extract_speaker_notes(&body_md).0
+    };
+    let preprocessed = preprocess_pagebreaks(&body_md);
 
     let raw_slides = split_slides(&preprocessed);
     let title_header_html = build_doc_header_html(&meta);
@@ -314,9 +320,18 @@ pub fn compile_lecture_markdown_with_image_mode(
     };
 
     let mut final_html = String::new();
-    let mut code_block_counter: usize = 0;
+    let mut renderer = MarkdownRenderer::new(RenderOptions {
+        syntaxes: ss,
+        code_theme: theme,
+        base_dir,
+        code_copy: meta.code_copy,
+        image_mode,
+        slide_mode: mode == "slide",
+    });
 
     if mode == "slide" {
+        // リンクや脚注の定義は、別のスライドに書かれていても使えるようにする
+        renderer.collect_definitions(&preprocessed);
         let footer_label = match (meta.course.is_empty(), meta.title.is_empty()) {
             (false, false) => format!("{} — {}", meta.course, meta.title),
             (false, true) => meta.course.clone(),
@@ -376,33 +391,22 @@ pub fn compile_lecture_markdown_with_image_mode(
                 extract_directives(&clean_slide_md, &mut directive_state);
             let (clean_slide_md, background) = extract_background(&clean_slide_md);
 
-            let mut render = |md: &str| {
-                render_markdown_chunk(
-                    &rewrite_image_keywords(md, true),
-                    ss,
-                    theme,
-                    base_dir,
-                    &mut code_block_counter,
-                    meta.code_copy,
-                    image_mode,
-                )
-            };
             let slide_inner = match split_columns(&clean_slide_md) {
                 Some((header_md, columns)) => {
-                    let mut html = render(&header_md);
+                    let mut html = renderer.render(&header_md);
                     html.push_str(&format!(
                         r#"<div class="slide-columns" style="grid-template-columns:{}">"#,
                         column_template(columns.len(), &directives.columns)
                     ));
                     for column_md in &columns {
                         html.push_str(r#"<div class="slide-column">"#);
-                        html.push_str(&render(column_md));
+                        html.push_str(&renderer.render(column_md));
                         html.push_str("</div>");
                     }
                     html.push_str("</div>");
                     html
                 }
-                None => render(&clean_slide_md),
+                None => renderer.render(&clean_slide_md),
             };
 
             let (bg_classes, bg_style) = background_section_attrs(&background);
@@ -427,21 +431,11 @@ pub fn compile_lecture_markdown_with_image_mode(
     } else {
         // Document (A4 Handout) Mode
         final_html.push_str(&title_header_html);
-        let doc_inner = render_markdown_chunk(
-            &rewrite_image_keywords(&preprocessed, false),
-            ss,
-            theme,
-            base_dir,
-            &mut code_block_counter,
-            meta.code_copy,
-            image_mode,
-        );
-        final_html.push_str(&doc_inner);
+        final_html.push_str(&renderer.render(&preprocessed));
     }
 
     // ページ内リンク用の見出し id（スライドや段組みをまたいで重複しないよう、全体に一括で付ける）
-    let omitted_title_html = omitted_title_md
-        .map(|md| render_markdown_chunk(&md, ss, theme, None, &mut 0, false, image_mode));
+    let omitted_title_html = omitted_title_md.map(|md| renderer.render(&md));
     let final_html = assign_heading_ids(&final_html, omitted_title_html.as_deref());
 
     // HTMLタグ `<img src="...">` で直書きされたローカル画像も Base64 Data URI に変換
@@ -498,6 +492,7 @@ fn slide_section_html(s: &SlideSection) -> String {
         style.push_str(&format!("background-color:{bg} !important;"));
     }
     if let Some(color) = &d.color {
+        attrs.push_str(" data-slide-color");
         style.push_str(&format!("color:{color} !important;"));
     }
     if let Some(bg_style) = s.bg_style {
@@ -601,8 +596,6 @@ fn parse_frontmatter(input: &str) -> (FrontMatter, String) {
     (meta, remainder.to_string())
 }
 
-/// 先頭の `---` 〜 `---` を (YAML 部分, 本文) に分ける。
-/// 閉じの `---` がファイル末尾（後ろに改行なし）でも、中身が空 (`---\n---`) でも認識する
 /// 先頭の BOM を除き、改行を LF にそろえる
 fn normalize_source(input: &str) -> String {
     input
@@ -611,6 +604,8 @@ fn normalize_source(input: &str) -> String {
         .replace("\r\n", "\n")
 }
 
+/// 先頭の `---` 〜 `---` を (YAML 部分, 本文) に分ける。
+/// 閉じの `---` がファイル末尾（後ろに改行なし）でも、中身が空 (`---\n---`) でも認識する
 fn split_frontmatter(normalized: &str) -> Option<(&str, &str)> {
     let after_open = normalized.strip_prefix("---\n")?;
     if let Some(rest) = after_open.strip_prefix("---\n") {
@@ -666,11 +661,51 @@ fn frontmatter_entries(yaml_block: &str) -> Vec<(String, String)> {
                 fold_block_lines(&block_lines)
             }
         } else {
-            raw.trim_matches(['"', '\'']).to_string()
+            yaml_scalar(raw)
         };
         entries.push((key, value));
     }
     entries
+}
+
+/// 1 行の値から、引用符と行末のコメントを取り除く
+fn yaml_scalar(raw: &str) -> String {
+    let is_comment_or_empty = |rest: &str| {
+        rest.trim().is_empty()
+            || (rest.starts_with([' ', '\t']) && rest.trim_start().starts_with('#'))
+    };
+    if let Some(quote) = raw.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        let mut value = String::new();
+        let mut chars = raw.char_indices().skip(1).peekable();
+        while let Some((i, c)) = chars.next() {
+            match (quote, c) {
+                ('"', '\\') if chars.peek().is_some_and(|(_, n)| matches!(n, '"' | '\\')) => {
+                    value.extend(chars.next().map(|(_, n)| n));
+                }
+                ('\'', '\'') if chars.peek().is_some_and(|(_, n)| *n == '\'') => {
+                    value.push('\'');
+                    chars.next();
+                }
+                (q, c) if q == c => {
+                    if is_comment_or_empty(&raw[i + 1..]) {
+                        return value;
+                    }
+                    break;
+                }
+                _ => value.push(c),
+            }
+        }
+        // 閉じていない、または閉じた後に文字が続く書き方は、前後の引用符だけを外す
+        return raw.trim_matches(['"', '\'']).to_string();
+    }
+    let comment = raw
+        .match_indices('#')
+        .map(|(i, _)| i)
+        .find(|&i| raw[..i].ends_with([' ', '\t']));
+    raw[..comment.unwrap_or(raw.len())]
+        .trim_end()
+        .trim_matches(['"', '\''])
+        .to_string()
 }
 
 /// `>` 形式: 連続する行は空白で連結し、空行は段落区切り（改行）として残す
@@ -692,55 +727,14 @@ fn fold_block_lines(lines: &[&str]) -> String {
     out
 }
 
-/// CommonMark 準拠のコードフェンス追跡ヘルパー（4連バッククォートやチルダによるネストに対応）
-#[derive(Default)]
-pub(crate) struct FenceTracker {
-    active: Option<(char, usize)>,
-}
-
-impl FenceTracker {
-    pub(crate) fn is_in_fence(&self) -> bool {
-        self.active.is_some()
-    }
-
-    /// 1行を処理し、その行がコードフェンスの内側（開始・終了行を含む）であれば true を返す
-    pub(crate) fn process_line(&mut self, line: &str) -> bool {
-        let trimmed = line.trim_start();
-        if let Some((f_char, f_len)) = self.active {
-            let count = trimmed.chars().take_while(|&c| c == f_char).count();
-            if count >= f_len && trimmed[count..].trim().is_empty() {
-                self.active = None;
-            }
-            return true;
-        }
-
-        if let Some(first) = trimmed.chars().next() {
-            if first == '`' || first == '~' {
-                let count = trimmed.chars().take_while(|&c| c == first).count();
-                let info = &trimmed[count..];
-                // CommonMark: バッククォートフェンスの info 文字列にはバッククォートを含められない
-                if count >= 3 && (first == '~' || !info.contains('`')) {
-                    self.active = Some((first, count));
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-}
-
-/// コードフェンス外の独立した `---` 行でスライドを分割する
+/// 独立した `---` 行でスライドを分割する（コード・HTML コメント・数式の中は除く）
 fn split_slides(markdown: &str) -> Vec<String> {
     let mut slides = Vec::new();
     let mut current = String::new();
-    let mut fence = FenceTracker::default();
+    let kinds = scan_blocks(markdown).kinds;
 
-    for line in markdown.lines() {
-        let was_in_fence = fence.is_in_fence();
-        let is_fence_line = fence.process_line(line);
-
-        if !was_in_fence && !is_fence_line && line.trim() == "---" {
+    for (line, kind) in markdown.lines().zip(kinds) {
+        if kind == LineKind::Text && line.trim() == "---" {
             if !current.trim().is_empty() {
                 slides.push(current.clone());
                 current.clear();
@@ -759,217 +753,49 @@ fn split_slides(markdown: &str) -> Vec<String> {
     slides
 }
 
-/// インラインコード外の `<!-- note: ...` または `<!-- notes: ...` (大文字小文字不問) の開始位置を探す。
-/// 見つかった場合 `(comment_start_byte, body_start_byte)` を返す。
-fn find_note_comment_start(line: &str) -> Option<(usize, usize)> {
-    let bytes = line.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-
-    while i < len {
-        // インラインコード (`...`, ``...``) 内はスキップする
-        if bytes[i] == b'`' {
-            let mut tick_count = 0;
-            while i + tick_count < len && bytes[i + tick_count] == b'`' {
-                tick_count += 1;
-            }
-            let mut j = i + tick_count;
-            let mut closed = false;
-            while j < len {
-                if bytes[j] == b'`' {
-                    let mut close_count = 0;
-                    while j + close_count < len && bytes[j + close_count] == b'`' {
-                        close_count += 1;
-                    }
-                    if close_count == tick_count {
-                        i = j + close_count;
-                        closed = true;
-                        break;
-                    }
-                    j += close_count;
-                } else {
-                    j += 1;
-                }
-            }
-            if !closed {
-                i += tick_count;
-            }
-            continue;
-        }
-
-        if i + 4 <= len && &bytes[i..i + 4] == b"<!--" {
-            let mut pos = i + 4;
-            while pos < len && matches!(bytes[pos], b' ' | b'\t') {
-                pos += 1;
-            }
-            // "notes" または "note" を大文字小文字不問でマッチ
-            let after_kw = if pos + 5 <= len && bytes[pos..pos + 5].eq_ignore_ascii_case(b"notes") {
-                Some(pos + 5)
-            } else if pos + 4 <= len && bytes[pos..pos + 4].eq_ignore_ascii_case(b"note") {
-                Some(pos + 4)
-            } else {
-                None
-            };
-
-            if let Some(mut colon_pos) = after_kw {
-                while colon_pos < len && matches!(bytes[colon_pos], b' ' | b'\t') {
-                    colon_pos += 1;
-                }
-                if colon_pos < len && bytes[colon_pos] == b':' {
-                    return Some((i, colon_pos + 1));
-                }
-            }
-            i += 4;
-            continue;
-        }
-
-        i += 1;
-    }
-
-    None
+/// スピーカーノートのコメント (`note: ...` / `notes: ...`、大文字小文字不問) なら、ノートの本文を返す
+fn speaker_note_text(comment_body: &str) -> Option<&str> {
+    let body = comment_body.trim_start();
+    let rest = body
+        .get(..4)
+        .filter(|kw| kw.eq_ignore_ascii_case("note"))
+        .map(|_| &body[4..])?;
+    let rest = rest.strip_prefix(['s', 'S']).unwrap_or(rest);
+    rest.trim_start().strip_prefix(':').map(str::trim)
 }
 
-/// スライド内のスピーカーノートコメント (`<!-- note: ... -->` / `<!-- notes: ... -->`) を
-/// コードフェンス外からのみ抽出し、本文から取り除いた `(clean_markdown, speaker_notes)` を返す。
-fn extract_speaker_notes(slide_md: &str) -> (String, String) {
-    let mut cleaned_lines: Vec<String> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
-    let mut fence = FenceTracker::default();
-    let mut in_note = false;
-    let mut current_note = String::new();
+/// スピーカーノートのコメント (`<!-- note: ... -->` / `<!-- notes: ... -->`) を取り出し、
+/// 本文から取り除いた `(clean_markdown, speaker_notes)` を返す。コードの中のものは対象外
+fn extract_speaker_notes(markdown: &str) -> (String, String) {
+    let mut cleaned = String::with_capacity(markdown.len());
+    let mut notes: Vec<&str> = Vec::new();
+    let mut copied = 0;
 
-    for line in slide_md.lines() {
-        if in_note {
-            if let Some(end_idx) = line.find("-->") {
-                current_note.push_str(&line[..end_idx]);
-                let trimmed_note = current_note.trim();
-                if !trimmed_note.is_empty() {
-                    notes.push(trimmed_note.to_string());
-                }
-                current_note.clear();
-                in_note = false;
-
-                let after = line[end_idx + 3..].trim();
-                if !after.is_empty() {
-                    cleaned_lines.push(after.to_string());
-                }
-            } else {
-                current_note.push_str(line);
-                current_note.push('\n');
-            }
+    for comment in scan_blocks(markdown).comments {
+        let Some(note) = speaker_note_text(&markdown[comment.body.clone()]) else {
             continue;
+        };
+        if !note.is_empty() {
+            notes.push(note);
         }
+        cleaned.push_str(&markdown[copied..comment.range.start]);
+        copied = comment.range.end;
 
-        if fence.process_line(line) {
-            cleaned_lines.push(line.to_string());
-            continue;
-        }
-
-        let mut remaining = line;
-        let mut kept = String::new();
-        let mut matched_any = false;
-
-        while let Some((comment_start, body_start)) = find_note_comment_start(remaining) {
-            matched_any = true;
-            kept.push_str(&remaining[..comment_start]);
-            let body_slice = &remaining[body_start..];
-            if let Some(end_rel) = body_slice.find("-->") {
-                let note_text = body_slice[..end_rel].trim();
-                if !note_text.is_empty() {
-                    notes.push(note_text.to_string());
-                }
-                remaining = &body_slice[end_rel + 3..];
+        let line_start = cleaned.rfind('\n').map_or(0, |i| i + 1);
+        let line_rest = markdown[copied..].split('\n').next().unwrap_or("");
+        if line_rest.trim().is_empty() {
+            copied += line_rest.len();
+            if cleaned[line_start..].trim().is_empty() {
+                // コメントだけの行は、行ごと取り除く
+                cleaned.truncate(line_start);
+                copied = (copied + 1).min(markdown.len());
             } else {
-                in_note = true;
-                let first_part = body_slice.trim_start();
-                if !first_part.is_empty() {
-                    current_note.push_str(first_part);
-                    current_note.push('\n');
-                }
-                remaining = "";
-                break;
+                cleaned.truncate(cleaned.trim_end_matches([' ', '\t']).len());
             }
         }
-
-        if matched_any {
-            kept.push_str(remaining);
-            if !kept.trim().is_empty() {
-                cleaned_lines.push(kept.trim_end().to_string());
-            }
-        } else {
-            cleaned_lines.push(line.to_string());
-        }
     }
-
-    if in_note {
-        let trimmed_note = current_note.trim();
-        if !trimmed_note.is_empty() {
-            notes.push(trimmed_note.to_string());
-        }
-    }
-
-    let mut cleaned = cleaned_lines.join("\n");
-    if slide_md.ends_with('\n') && !cleaned.is_empty() {
-        cleaned.push('\n');
-    }
-
+    cleaned.push_str(&markdown[copied..]);
     (cleaned, notes.join("\n\n"))
-}
-
-/// GitHub スタイルのコールアウト (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`) を HTML ブロックに変換する
-/// コードフェンス内の `> [!NOTE]` は変換せずそのまま保持する
-fn preprocess_callouts(markdown: &str) -> String {
-    let mut out = String::new();
-    let mut lines = markdown.lines().peekable();
-    let mut fence = FenceTracker::default();
-
-    while let Some(line) = lines.next() {
-        if fence.process_line(line) {
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-
-        let trimmed = line.trim_start();
-        if let Some(after_gt) = trimmed.strip_prefix('>') {
-            let tag_line = after_gt.trim();
-            let callout_kind = if tag_line.starts_with("[!NOTE]") {
-                Some(("note", "📘", "NOTE / 補足"))
-            } else if tag_line.starts_with("[!TIP]") {
-                Some(("tip", "💡", "TIP / ヒント"))
-            } else if tag_line.starts_with("[!IMPORTANT]") {
-                Some(("important", "🎓", "IMPORTANT / 重要・演習"))
-            } else if tag_line.starts_with("[!WARNING]") {
-                Some(("warning", "⚠️", "WARNING / 注意"))
-            } else {
-                None
-            };
-
-            if let Some((kind_cls, icon, label)) = callout_kind {
-                let mut inner_md = String::new();
-                while let Some(&next_line) = lines.peek() {
-                    let next_trimmed = next_line.trim_start();
-                    if let Some(stripped) = next_trimmed.strip_prefix('>') {
-                        lines.next();
-                        inner_md.push_str(stripped.strip_prefix(' ').unwrap_or(stripped));
-                        inner_md.push('\n');
-                    } else {
-                        break;
-                    }
-                }
-                out.push_str(&format!(
-                    "\n<aside class=\"callout callout-{}\" aria-label=\"{}\"><div class=\"callout-title\"><span aria-hidden=\"true\">{}</span> {}</div>\n\n{}\n</aside>\n",
-                    kind_cls, label, icon, label, inner_md
-                ));
-                continue;
-            }
-        }
-
-        out.push_str(line);
-        out.push('\n');
-    }
-
-    out
 }
 
 /// 独立した `<!-- pagebreak -->` または `<!-- page-break -->` (大文字小文字不問) 行かを判定する
@@ -990,16 +816,10 @@ fn is_pagebreak_comment(line: &str) -> bool {
 /// 印刷時改ページ用 `<div class="lecture-page-break" aria-hidden="true"></div>` に変換する
 fn preprocess_pagebreaks(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
-    let mut fence = FenceTracker::default();
+    let kinds = scan_blocks(markdown).kinds;
 
-    for line in markdown.lines() {
-        if fence.process_line(line) {
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-
-        if is_pagebreak_comment(line) {
+    for (line, kind) in markdown.lines().zip(kinds) {
+        if kind == LineKind::Text && is_pagebreak_comment(line) {
             out.push_str("\n<div class=\"lecture-page-break\" aria-hidden=\"true\"></div>\n\n");
             continue;
         }
@@ -1183,44 +1003,19 @@ pub fn rewrite_local_images_in_html(
         return html.to_string();
     };
 
-    let mut result = String::with_capacity(html.len());
-    let mut rest = html;
-
-    while let Some(img_idx) = rest.find("<img") {
-        result.push_str(&rest[..img_idx]);
-        let after_img = &rest[img_idx..];
-
-        let Some(tag_end) = after_img.find('>') else {
-            result.push_str(after_img);
-            return result;
-        };
-
-        let img_tag = &after_img[..=tag_end];
-        let replaced_tag = replace_img_tag_src(img_tag, Some(base), mode);
-        result.push_str(&replaced_tag);
-        rest = &after_img[tag_end + 1..];
-    }
-
-    result.push_str(rest);
-    result
+    rewrite_img_srcs(html, &mut |src| {
+        // 属性値の `&amp;` などを戻してからファイルを探す
+        resolve_image_src(&html_unescape_attr(src), Some(base), mode)
+    })
 }
 
 /// 画像の書き換え後も `src` がローカルパスのまま残っている `<img>`（= ファイルが見つからなかった画像）を集める。
 /// `data:` / `http(s):` / asset URL などスキーム付きの参照と `//host/...` は対象外（`file:` は対象）
 pub fn find_unresolved_local_images(html: &str) -> Vec<String> {
     let mut missing: Vec<String> = Vec::new();
-    let mut rest = html;
-    while let Some(idx) = rest.find("<img") {
-        let after = &rest[idx..];
-        let Some(end) = after.find('>') else { break };
-        let tag = &after[..=end];
-        rest = &after[end + 1..];
-        let Some(src) = img_tag_src(tag) else {
-            continue;
-        };
-        let src = src.trim();
+    rewrite_img_srcs(html, &mut |src| {
         if src.is_empty() || src.starts_with("//") || src.starts_with('#') {
-            continue;
+            return None;
         }
         let has_scheme = src.split_once(':').is_some_and(|(scheme, _)| {
             scheme.len() > 1
@@ -1229,26 +1024,15 @@ pub fn find_unresolved_local_images(html: &str) -> Vec<String> {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
         });
         if has_scheme && !src.to_ascii_lowercase().starts_with("file:") {
-            continue;
+            return None;
         }
         let decoded = html_unescape_attr(src);
         if !missing.contains(&decoded) {
             missing.push(decoded);
         }
-    }
+        None
+    });
     missing
-}
-
-fn img_tag_src(tag: &str) -> Option<&str> {
-    for pattern in [" src=\"", " src='"] {
-        if let Some(start) = tag.find(pattern) {
-            let quote = pattern.chars().last()?;
-            let val_start = start + pattern.len();
-            let len = tag[val_start..].find(quote)?;
-            return Some(&tag[val_start..val_start + len]);
-        }
-    }
-    None
 }
 
 fn html_unescape_attr(value: &str) -> String {
@@ -1258,517 +1042,6 @@ fn html_unescape_attr(value: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
-}
-
-fn replace_img_tag_src(img_tag: &str, base_dir: Option<&Path>, mode: ImageMode) -> String {
-    for pattern in ["src=\"", "src='"] {
-        if let Some(src_start) = img_tag.find(pattern) {
-            let quote = pattern.chars().last().unwrap();
-            let val_start = src_start + pattern.len();
-            if let Some(val_end_rel) = img_tag[val_start..].find(quote) {
-                let val_end = val_start + val_end_rel;
-                let src_val = &img_tag[val_start..val_end];
-                if let Some(new_src) = resolve_image_src(src_val, base_dir, mode) {
-                    let mut new_tag = String::with_capacity(img_tag.len() + new_src.len());
-                    new_tag.push_str(&img_tag[..val_start]);
-                    new_tag.push_str(&new_src);
-                    new_tag.push_str(&img_tag[val_end..]);
-                    return new_tag;
-                }
-            }
-        }
-    }
-    img_tag.to_string()
-}
-
-fn is_cjk_or_ascii_punct(c: char) -> bool {
-    c.is_ascii_punctuation()
-        || matches!(
-            c,
-            '\u{2000}'..='\u{206F}'
-                | '\u{3001}'..='\u{303F}'
-                | '\u{FE30}'..='\u{FE6F}'
-                | '\u{FF01}'..='\u{FF0F}'
-                | '\u{FF1A}'..='\u{FF20}'
-                | '\u{FF3B}'..='\u{FF40}'
-                | '\u{FF5B}'..='\u{FF65}'
-        )
-}
-
-/// CommonMark の flanking delimiter 規約により、日本語文中で前後にスペースがない
-/// `**...**` / `~~...~~`（例: `これは**「重要」**です`, `**C++**の解説`, `配列の**サイズ(N)**を計算`）
-/// が強調変換されない問題を解消する前処理。
-/// コードブロック・インラインコード・数式・エスケープ文字には一切干渉しない。
-fn preprocess_cjk_emphasis(markdown: &str) -> String {
-    let mut out_lines = Vec::new();
-    let mut fence = FenceTracker::default();
-    let mut in_math_block = false;
-
-    for line in markdown.split('\n') {
-        let trimmed = line.trim_start();
-
-        if !in_math_block && fence.process_line(line) {
-            out_lines.push(line.to_string());
-            continue;
-        }
-
-        if trimmed.trim_end() == "$$" {
-            in_math_block = !in_math_block;
-            out_lines.push(line.to_string());
-            continue;
-        }
-
-        if in_math_block {
-            out_lines.push(line.to_string());
-            continue;
-        }
-
-        let step1 = fix_cjk_delim_in_line(line, '*', "strong");
-        let step2 = fix_cjk_delim_in_line(&step1, '~', "del");
-        out_lines.push(step2);
-    }
-
-    out_lines.join("\n")
-}
-
-fn fix_cjk_delim_in_line(line: &str, delim: char, html_tag: &str) -> String {
-    let chars: Vec<char> = line.chars().collect();
-    let len = chars.len();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-
-    while i < len {
-        // バックスラッシュエスケープをそのまま通す
-        if chars[i] == '\\' && i + 1 < len {
-            out.push(chars[i]);
-            out.push(chars[i + 1]);
-            i += 2;
-            continue;
-        }
-
-        // インラインコード (`...`, ``...``) をそのまま通す
-        if chars[i] == '`' {
-            let tick_count = chars[i..].iter().take_while(|&&c| c == '`').count();
-            let mut j = i + tick_count;
-            let mut closed = false;
-            while j < len {
-                if chars[j] == '`' {
-                    let close_count = chars[j..].iter().take_while(|&&c| c == '`').count();
-                    if close_count == tick_count {
-                        for &c in &chars[i..j + close_count] {
-                            out.push(c);
-                        }
-                        i = j + close_count;
-                        closed = true;
-                        break;
-                    }
-                    j += close_count;
-                } else {
-                    j += 1;
-                }
-            }
-            if !closed {
-                for &c in &chars[i..i + tick_count] {
-                    out.push(c);
-                }
-                i += tick_count;
-            }
-            continue;
-        }
-
-        // インライン数式 ($...$) をそのまま通す
-        if chars[i] == '$' {
-            let dollar_count = chars[i..].iter().take_while(|&&c| c == '$').count();
-            let mut j = i + dollar_count;
-            let mut closed = false;
-            while j < len {
-                if chars[j] == '\\' && j + 1 < len {
-                    j += 2;
-                    continue;
-                }
-                if chars[j] == '$' {
-                    let close_count = chars[j..].iter().take_while(|&&c| c == '$').count();
-                    if close_count == dollar_count {
-                        for &c in &chars[i..j + close_count] {
-                            out.push(c);
-                        }
-                        i = j + close_count;
-                        closed = true;
-                        break;
-                    }
-                    j += close_count;
-                } else {
-                    j += 1;
-                }
-            }
-            if !closed {
-                for &c in &chars[i..i + dollar_count] {
-                    out.push(c);
-                }
-                i += dollar_count;
-            }
-            continue;
-        }
-
-        // ちょうど2連続のデリミタ (`**` または `~~`) を検出
-        if i + 1 < len
-            && chars[i] == delim
-            && chars[i + 1] == delim
-            && (i == 0 || chars[i - 1] != delim)
-            && (i + 2 >= len || chars[i + 2] != delim)
-        {
-            // 開き直後が空白なら強調ではない
-            if i + 2 < len && !chars[i + 2].is_whitespace() {
-                if let Some(close_idx) = find_matching_double_delim(&chars, i + 2, delim) {
-                    let before_open = if i > 0 { Some(chars[i - 1]) } else { None };
-                    let after_open = chars[i + 2];
-                    let before_close = chars[close_idx - 1];
-                    let after_close = if close_idx + 2 < len {
-                        Some(chars[close_idx + 2])
-                    } else {
-                        None
-                    };
-
-                    let blocked_open = is_cjk_or_ascii_punct(after_open)
-                        && before_open
-                            .map(|c| !c.is_whitespace() && !is_cjk_or_ascii_punct(c))
-                            .unwrap_or(false);
-                    let blocked_close = is_cjk_or_ascii_punct(before_close)
-                        && after_close
-                            .map(|c| !c.is_whitespace() && !is_cjk_or_ascii_punct(c))
-                            .unwrap_or(false);
-
-                    if blocked_open || blocked_close {
-                        let inner: String = chars[i + 2..close_idx].iter().collect();
-                        out.push('<');
-                        out.push_str(html_tag);
-                        out.push('>');
-                        out.push_str(&inner);
-                        out.push_str("</");
-                        out.push_str(html_tag);
-                        out.push('>');
-                        i = close_idx + 2;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        out.push(chars[i]);
-        i += 1;
-    }
-
-    out
-}
-
-fn find_matching_double_delim(chars: &[char], start: usize, delim: char) -> Option<usize> {
-    let len = chars.len();
-    let mut j = start;
-    while j + 1 < len {
-        if chars[j] == '\\' && j + 1 < len {
-            j += 2;
-            continue;
-        }
-        // インラインコード内のデリミタは無視
-        if chars[j] == '`' {
-            let tick_count = chars[j..].iter().take_while(|&&c| c == '`').count();
-            let mut k = j + tick_count;
-            let mut closed = false;
-            while k < len {
-                if chars[k] == '`' {
-                    let cc = chars[k..].iter().take_while(|&&c| c == '`').count();
-                    if cc == tick_count {
-                        j = k + cc;
-                        closed = true;
-                        break;
-                    }
-                    k += cc;
-                } else {
-                    k += 1;
-                }
-            }
-            if !closed {
-                j += tick_count;
-            }
-            continue;
-        }
-        // インライン数式内のデリミタは無視
-        if chars[j] == '$' {
-            let dc = chars[j..].iter().take_while(|&&c| c == '$').count();
-            let mut k = j + dc;
-            let mut closed = false;
-            while k < len {
-                if chars[k] == '\\' && k + 1 < len {
-                    k += 2;
-                    continue;
-                }
-                if chars[k] == '$' {
-                    let cc = chars[k..].iter().take_while(|&&c| c == '$').count();
-                    if cc == dc {
-                        j = k + cc;
-                        closed = true;
-                        break;
-                    }
-                    k += cc;
-                } else {
-                    k += 1;
-                }
-            }
-            if !closed {
-                j += dc;
-            }
-            continue;
-        }
-
-        if chars[j] == delim
-            && chars[j + 1] == delim
-            && (j == 0 || chars[j - 1] != delim)
-            && (j + 2 >= len || chars[j + 2] != delim)
-            && !chars[j - 1].is_whitespace()
-        {
-            return Some(j);
-        }
-        j += 1;
-    }
-    None
-}
-
-/// `markdown` / `md` コードブロック内で、ネスト表現のためにバックスラッシュで
-/// エスケープされたフェンス記号（例: `\`\`\`rust`, `\`\`\``, `\```rust`, `\~~~`）を
-/// 通常のフェンス記号（```` ```rust ````, ```` ``` ````, `~~~`）に復元する
-fn unescape_nested_markdown_fences(code: &str) -> String {
-    let mut out = String::with_capacity(code.len());
-    for chunk in code.split_inclusive('\n') {
-        let (line_body, newline) = if let Some(stripped) = chunk.strip_suffix('\n') {
-            (stripped, "\n")
-        } else {
-            (chunk, "")
-        };
-        let indent_len = line_body.len() - line_body.trim_start().len();
-        let indent = &line_body[..indent_len];
-        let rest = &line_body[indent_len..];
-
-        if let Some(after) = rest.strip_prefix(r"\`\`\`") {
-            out.push_str(indent);
-            out.push_str("```");
-            out.push_str(after);
-        } else if let Some(after) = rest.strip_prefix(r"\```") {
-            out.push_str(indent);
-            out.push_str("```");
-            out.push_str(after);
-        } else if let Some(after) = rest.strip_prefix(r"\~\~\~") {
-            out.push_str(indent);
-            out.push_str("~~~");
-            out.push_str(after);
-        } else if let Some(after) = rest.strip_prefix(r"\~~~") {
-            out.push_str(indent);
-            out.push_str("~~~");
-            out.push_str(after);
-        } else {
-            out.push_str(line_body);
-        }
-        out.push_str(newline);
-    }
-    out
-}
-
-/// Mermaid コード内のアクセシビリティ用タイトル (`accTitle: ...` または `%% title: ...`) を抽出する
-fn extract_mermaid_accessible_label(mermaid_src: &str) -> String {
-    for line in mermaid_src.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("accTitle:") {
-            let title = rest.trim();
-            if !title.is_empty() {
-                return title.to_string();
-            }
-        }
-        if let Some(rest) = trimmed.strip_prefix("%%") {
-            let inner = rest.trim();
-            if let Some(title) = inner
-                .strip_prefix("title:")
-                .or_else(|| inner.strip_prefix("Title:"))
-                .or_else(|| inner.strip_prefix("alt:"))
-                .or_else(|| inner.strip_prefix("Alt:"))
-            {
-                let clean = title.trim();
-                if !clean.is_empty() {
-                    return clean.to_string();
-                }
-            }
-        }
-    }
-    "Mermaid図表".to_string()
-}
-
-/// `<thead>` 内の `<th>` に `scope="col"` を自動付与して、スクリーンリーダーの表読み上げを改善する
-fn add_scope_to_table_headers(html: &str) -> String {
-    if !html.contains("<thead>") {
-        return html.to_string();
-    }
-    let mut out = String::with_capacity(html.len() + 64);
-    let mut rest = html;
-    while let Some(head_start) = rest.find("<thead>") {
-        out.push_str(&rest[..head_start]);
-        let after_start = &rest[head_start..];
-        if let Some(head_end_rel) = after_start.find("</thead>") {
-            let thead_block = &after_start[..head_end_rel + "</thead>".len()];
-            let enhanced = thead_block
-                .replace("<th ", r#"<th scope="col" "#)
-                .replace("<th>", r#"<th scope="col">"#);
-            out.push_str(&enhanced);
-            rest = &after_start[head_end_rel + "</thead>".len()..];
-        } else {
-            out.push_str(after_start);
-            rest = "";
-            break;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `pulldown-cmark` + `syntect` で Markdown チャンクを HTML に変換する
-fn render_markdown_chunk(
-    markdown: &str,
-    ss: &SyntaxSet,
-    theme: &syntect::highlighting::Theme,
-    base_dir: Option<&Path>,
-    code_block_counter: &mut usize,
-    enable_code_copy: bool,
-    image_mode: ImageMode,
-) -> String {
-    let preprocessed = preprocess_cjk_emphasis(markdown);
-
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_MATH);
-
-    let parser = Parser::new_ext(&preprocessed, options);
-    let mut events = Vec::new();
-
-    let mut in_code_block = false;
-    let mut code_lang = String::new();
-    let mut code_buffer = String::new();
-
-    for event in parser {
-        match event {
-            Event::Start(Tag::Image {
-                link_type,
-                dest_url,
-                title,
-                id,
-            }) => {
-                // Markdown 画像記法 `![alt](path.jpg)` のローカル画像を Base64 Data URI に変換
-                let new_url = resolve_image_src(&dest_url, base_dir, image_mode)
-                    .map(Into::into)
-                    .unwrap_or(dest_url);
-                events.push(Event::Start(Tag::Image {
-                    link_type,
-                    dest_url: new_url,
-                    title,
-                    id,
-                }));
-            }
-            Event::Start(Tag::CodeBlock(kind)) => {
-                in_code_block = true;
-                code_buffer.clear();
-                code_lang = match kind {
-                    CodeBlockKind::Fenced(lang) => {
-                        lang.split_whitespace().next().unwrap_or("").to_string()
-                    }
-                    CodeBlockKind::Indented => String::new(),
-                };
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                in_code_block = false;
-                if code_lang.eq_ignore_ascii_case("mermaid") {
-                    let encoded = escape_html(&code_buffer);
-                    let aria_label = escape_html(&extract_mermaid_accessible_label(&code_buffer));
-                    let html = format!(
-                        r#"<figure class="mermaid-container" role="figure" aria-label="{}" data-mermaid="{}"><pre class="mermaid">{}</pre></figure>"#,
-                        aria_label, encoded, encoded
-                    );
-                    events.push(Event::Html(html.into()));
-                } else {
-                    let effective_code = if code_lang.eq_ignore_ascii_case("markdown")
-                        || code_lang.eq_ignore_ascii_case("md")
-                    {
-                        unescape_nested_markdown_fences(&code_buffer)
-                    } else {
-                        code_buffer.clone()
-                    };
-                    let syntax = ss
-                        .find_syntax_by_token(&code_lang)
-                        .unwrap_or_else(|| ss.find_syntax_plain_text());
-                    let highlighted =
-                        highlighted_html_for_string(&effective_code, ss, syntax, theme)
-                            .unwrap_or_else(|_| {
-                                format!("<pre><code>{}</code></pre>", escape_html(&effective_code))
-                            });
-                    let lang_label = if code_lang.is_empty() {
-                        "TEXT".to_string()
-                    } else {
-                        code_lang.to_uppercase()
-                    };
-                    let escaped_lang = escape_html(&lang_label);
-                    let wrapped = if enable_code_copy {
-                        *code_block_counter += 1;
-                        let code_id = format!("lectern-code-{}", *code_block_counter);
-                        let highlighted_with_id =
-                            highlighted.replacen("<pre", &format!(r#"<pre id="{}""#, code_id), 1);
-                        format!(
-                            r#"<figure class="code-block-wrapper" role="figure" aria-label="コードブロック ({lang})"><figcaption class="code-block-header"><span class="code-block-lang">{lang}</span><span class="code-copy-wrap"><span class="code-copy-status" role="status"></span><button type="button" class="code-copy-btn" command="--copy" commandfor="{id}" aria-label="{lang} コードをコピー">コピー</button></span></figcaption>{code}</figure>"#,
-                            lang = escaped_lang,
-                            id = code_id,
-                            code = highlighted_with_id
-                        )
-                    } else {
-                        format!(
-                            r#"<figure class="code-block-wrapper" role="figure" aria-label="コードブロック ({lang})"><figcaption class="code-block-header"><span class="code-block-lang">{lang}</span></figcaption>{code}</figure>"#,
-                            lang = escaped_lang,
-                            code = highlighted
-                        )
-                    };
-                    events.push(Event::Html(wrapped.into()));
-                }
-            }
-            Event::Text(text) if in_code_block => {
-                code_buffer.push_str(&text);
-            }
-            Event::InlineMath(math_tex) => {
-                let escaped = escape_html(&math_tex);
-                let html = format!(
-                    r#"<span class="math-inline" data-math="{}">${}$</span>"#,
-                    escaped, escaped
-                );
-                events.push(Event::Html(html.into()));
-            }
-            Event::DisplayMath(math_tex) => {
-                let escaped = escape_html(&math_tex);
-                let html = format!(
-                    r#"<div class="math-display" data-math="{}">$${}$$</div>"#,
-                    escaped, escaped
-                );
-                events.push(Event::Html(html.into()));
-            }
-            Event::TaskListMarker(checked) => {
-                // HTML上でドキュメントを読みながら直接チェックを入れられるよう disabled を付けない
-                let html = if checked {
-                    r#"<input type="checkbox" class="task-list-checkbox" aria-label="タスクの完了状態" checked /> "#
-                } else {
-                    r#"<input type="checkbox" class="task-list-checkbox" aria-label="タスクの完了状態" /> "#
-                };
-                events.push(Event::Html(html.into()));
-            }
-            other => events.push(other),
-        }
-    }
-
-    let mut html_output = String::new();
-    pulldown_cmark::html::push_html(&mut html_output, events.into_iter());
-    add_scope_to_table_headers(&html_output)
 }
 
 pub fn escape_html(input: &str) -> String {

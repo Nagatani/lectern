@@ -150,6 +150,7 @@ body.mode-slide.theme-handout-slide,
 .lecture-render-root[data-lecture-theme="handout-slide"] .callout-tip { background-color: #f0fdf4 !important; border-left-color: #059669 !important; }
 .lecture-render-root[data-lecture-theme="handout-slide"] .callout-important { background-color: #faf5ff !important; border-left-color: #7c3aed !important; }
 .lecture-render-root[data-lecture-theme="handout-slide"] .callout-warning { background-color: #fffbeb !important; border-left-color: #d97706 !important; }
+.lecture-render-root[data-lecture-theme="handout-slide"] .callout-caution { background-color: #fef2f2 !important; border-left-color: #dc2626 !important; }
 
 /* ---- コード・数式・図 ---- */
 .lecture-render-root[data-lecture-theme="handout-slide"] :is(pre, code, kbd, samp, var) {
