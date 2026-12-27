@@ -39,3 +39,8 @@ trash = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+objc2 = "0.6"
+
+# 二重起動を防ぐ（macOS は OS が防ぐ）
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2"
