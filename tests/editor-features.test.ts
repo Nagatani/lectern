@@ -4,6 +4,7 @@ import {
   deleteSelectedLines,
   duplicateSelectedLines,
   buildSearchRegex,
+  insertionRange,
   padBlockInsertion,
   replaceAllMatches,
   wrapAfterComposition,
@@ -282,6 +283,43 @@ describe("editor-features: regression tests (empty first line & regex replacemen
     assert.deepEqual(run("a\nb", "^", "> "), { text: "> a\n> b", count: 2 });
     assert.equal(run("2026-12", "(?<y>\\d+)-(?<m>\\d+)", "$<m>/$<y> $& $$ $3").text, "12/2026 2026-12 $ $3");
     assert.equal(buildSearchRegex("(", { useRegex: true, caseSensitive: true }), null);
+  });
+
+  it("treats emoji as one character and supports \\p{…}, falling back for legacy patterns", () => {
+    const run = (text: string, query: string, template: string) => {
+      const regex = buildSearchRegex(query, { useRegex: true, caseSensitive: false });
+      assert.ok(regex);
+      return replaceAllMatches(text, regex, template, true);
+    };
+    assert.equal(run("😀😀 a", "^.", "X").text, "X😀 a");
+    assert.equal(run("漢字kana", "\\p{Script=Han}+", "X").text, "Xkana");
+    assert.deepEqual(run("😀a", "(?:)", "-"), { text: "-😀-a-", count: 3 });
+    assert.equal(run("a-b", "\\-", "+").text, "a+b");
+  });
+
+  it("keeps insertions out of the frontmatter", () => {
+    const text = "---\ntitle: a\n---\n# A";
+    assert.deepEqual(insertionRange(text, 0, 0), { start: 17, end: 17 });
+    assert.deepEqual(insertionRange(text, 6, 19), { start: 17, end: 19 });
+    assert.deepEqual(insertionRange(text, 20, 20), { start: 20, end: 20 });
+    assert.deepEqual(insertionRange("# A\n---\n", 0, 0), { start: 0, end: 0 });
+    assert.deepEqual(insertionRange("---\n---", 0, 0), { start: 7, end: 7 });
+  });
+
+  it("continues `1)` lists and lists inside quotes, and ends them on an empty item", () => {
+    for (const [text, expected] of [
+      ["1) a", "1) a\n2) "],
+      ["> - a", "> - a\n> - "],
+      ["> > 3. a", "> > 3. a\n> > 4. "],
+      ["> - [x] a", "> - [x] a\n> - [ ] "],
+      ["> - ", "> "],
+      ["> ", ""],
+      ["  1) ", ""],
+    ]) {
+      const { editor, replaceRange } = createMockEditor(text, text.length);
+      assert.ok(handleSmartEnter(editor, replaceRange));
+      assert.equal(editor.value, expected);
+    }
   });
 
   it("wraps the selection after a full-width bracket arrives through the IME", () => {

@@ -112,70 +112,38 @@ export function handleSmartEnter(
   // カーソルより後ろに文字がある項目は、空の項目として扱わない
   const hasTextAfter = value.slice(start, nextNewline === -1 ? value.length : nextNewline).trim() !== "";
 
-  // 1. Task list: `  - [ ] text` or `  - [x] text`
-  const taskMatch = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*)$/.exec(beforeCursor);
-  if (taskMatch) {
-    const [, prefix, rest] = taskMatch;
-    if (rest.trim() === "" && !hasTextAfter) {
-      // Clear empty task list marker
-      replaceRange("", lineStart, start, lineStart, lineStart);
-      return true;
-    }
-    const nextPrefix = prefix.replace(/\[[xX]\]/, "[ ]");
-    const insertion = `\n${nextPrefix}`;
+  // 引用の中のリストも続けられるよう、引用の記号を除いた残りで判定する
+  const quote = /^\s*>(?:\s?>)*\s?/.exec(beforeCursor)?.[0] ?? "";
+  const body = beforeCursor.slice(quote.length);
+  const continueWith = (prefix: string): true => {
+    const insertion = `\n${quote}${prefix}`;
     replaceRange(insertion, start, end, start + insertion.length, start + insertion.length);
     return true;
-  }
-
-  // 2. Unordered list: `  - item`, `  * item`, `  + item`
-  const ulMatch = /^(\s*[-*+]\s+)(.*)$/.exec(beforeCursor);
-  if (ulMatch) {
-    const [, prefix, rest] = ulMatch;
-    if (rest.trim() === "" && !hasTextAfter) {
-      replaceRange("", lineStart, start, lineStart, lineStart);
-      return true;
-    }
-    const insertion = `\n${prefix}`;
-    replaceRange(insertion, start, end, start + insertion.length, start + insertion.length);
+  };
+  /** 空の項目では、記号を消してリストや引用を終える */
+  const clearFrom = (offset: number): true => {
+    replaceRange("", lineStart + offset, start, lineStart + offset, lineStart + offset);
     return true;
+  };
+  const isEmpty = (rest: string): boolean => rest.trim() === "" && !hasTextAfter;
+
+  const task = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*)$/.exec(body);
+  if (task) return isEmpty(task[2]) ? clearFrom(quote.length) : continueWith(task[1].replace(/\[[xX]\]/, "[ ]"));
+
+  const bullet = /^(\s*[-*+]\s+)(.*)$/.exec(body);
+  if (bullet) return isEmpty(bullet[2]) ? clearFrom(quote.length) : continueWith(bullet[1]);
+
+  const ordered = /^(\s*)(\d+)([.)]\s+)(.*)$/.exec(body);
+  if (ordered) {
+    const [, indent, number, mark, rest] = ordered;
+    return isEmpty(rest) ? clearFrom(quote.length) : continueWith(`${indent}${parseInt(number, 10) + 1}${mark}`);
   }
 
-  // 3. Ordered list: `  1. item`
-  const olMatch = /^(\s*)(\d+)(\.\s+)(.*)$/.exec(beforeCursor);
-  if (olMatch) {
-    const [, indent, numStr, dotSpace, rest] = olMatch;
-    if (rest.trim() === "" && !hasTextAfter) {
-      replaceRange("", lineStart, start, lineStart, lineStart);
-      return true;
-    }
-    const nextNum = parseInt(numStr, 10) + 1;
-    const insertion = `\n${indent}${nextNum}${dotSpace}`;
-    replaceRange(insertion, start, end, start + insertion.length, start + insertion.length);
-    return true;
-  }
+  if (quote) return isEmpty(body) ? clearFrom(0) : continueWith("");
 
-  // 4. Blockquote: `> text`
-  const quoteMatch = /^(\s*>+\s?)(.*)$/.exec(beforeCursor);
-  if (quoteMatch) {
-    const [, prefix, rest] = quoteMatch;
-    if (rest.trim() === "" && !hasTextAfter) {
-      replaceRange("", lineStart, start, lineStart, lineStart);
-      return true;
-    }
-    const insertion = `\n${prefix}`;
-    replaceRange(insertion, start, end, start + insertion.length, start + insertion.length);
-    return true;
-  }
-
-  // 5. Plain auto-indent (preserve leading whitespace)
-  const indentMatch = /^([ \t]+)/.exec(beforeCursor);
-  if (indentMatch) {
-    const insertion = `\n${indentMatch[1]}`;
-    replaceRange(insertion, start, end, start + insertion.length, start + insertion.length);
-    return true;
-  }
-
-  return false;
+  // 通常の行では、行頭の字下げを引き継ぐ
+  const indent = /^[ \t]+/.exec(body)?.[0];
+  return indent ? continueWith(indent) : false;
 }
 
 /**
@@ -323,6 +291,17 @@ export function padBlockInsertion(value: string, start: number, end: number, blo
   return `${lead}${block.replace(/^\n+|\n+$/g, "")}${trail}`;
 }
 
+/** フロントマターの直後の位置。フロントマターがなければ 0 */
+export function frontmatterEnd(value: string): number {
+  return /^---\r?\n(?:[^]*?\r?\n)??---[ \t]*(?:\r?\n|$)/.exec(value)?.[0].length ?? 0;
+}
+
+/** 挿入する範囲をフロントマターより後ろへずらす（前や中に入ると、講義情報やテーマが無効になるため） */
+export function insertionRange(value: string, start: number, end: number): { start: number; end: number } {
+  const min = frontmatterEnd(value);
+  return { start: Math.max(start, min), end: Math.max(end, min) };
+}
+
 function countNewlines(edge: RegExp, text: string): number {
   return Math.min(2, (edge.exec(text)?.[0].match(/\n/g) ?? []).length);
 }
@@ -352,10 +331,10 @@ const MIRROR_STYLE_PROPS = [
 ] as const;
 
 /**
- * テキストエリア内で `offset` の位置が内容の先頭から何 px 下にあるかを測る。
+ * テキストエリア内で `offset` の位置が、内容の左上から何 px のところにあるかを測る。
  * 折り返し表示では論理行と表示行がずれるため、同じ幅・書式の非表示要素に前方のテキストを流し込んで測る
  */
-function measureOffsetTop(editor: HTMLTextAreaElement, offset: number): number | null {
+function measureOffset(editor: HTMLTextAreaElement, offset: number): { top: number; left: number } | null {
   const cs = window.getComputedStyle(editor);
   const width = editor.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   if (!(width > 0)) return null;
@@ -380,21 +359,47 @@ function measureOffsetTop(editor: HTMLTextAreaElement, offset: number): number |
   marker.textContent = "​";
   mirror.append(marker);
   document.body.append(mirror);
-  const top = marker.offsetTop;
+  const position = { top: marker.offsetTop, left: marker.offsetLeft + parseFloat(cs.paddingLeft) };
   mirror.remove();
-  return top;
+  return position;
+}
+
+function locateOffset(editor: HTMLTextAreaElement, offset: number): { top: number; left: number; lineHeight: number } {
+  const lineHeight = parseFloat(window.getComputedStyle(editor).lineHeight) || 21.6;
+  const measured = measureOffset(editor, offset);
+  if (measured) return { ...measured, lineHeight };
+  const line = editor.value.slice(0, offset).split("\n").length - 1;
+  return { top: line * lineHeight, left: 0, lineHeight };
+}
+
+/** 折り返さない設定では、横方向にも見える位置までスクロールする */
+function scrollHorizontallyTo(editor: HTMLTextAreaElement, left: number, lineHeight: number): void {
+  if (editor.scrollWidth <= editor.clientWidth) return;
+  if (left < editor.scrollLeft + lineHeight || left > editor.scrollLeft + editor.clientWidth - lineHeight * 2) {
+    editor.scrollLeft = Math.max(0, left - editor.clientWidth * 0.5);
+  }
 }
 
 export function scrollEditorToOffset(editor: HTMLTextAreaElement, offset: number): void {
-  const computed = window.getComputedStyle(editor);
-  const lineHeight = parseFloat(computed.lineHeight) || 21.6;
-  let top = measureOffsetTop(editor, offset);
-  if (top === null) {
-    const lineIndex = editor.value.slice(0, offset).split("\n").length - 1;
-    top = lineIndex * lineHeight;
+  const { top, left, lineHeight } = locateOffset(editor, offset);
+  editor.scrollTop = Math.max(0, top - editor.clientHeight * 0.35);
+  scrollHorizontallyTo(editor, left, lineHeight);
+  editor.dispatchEvent(new Event("scroll"));
+}
+
+/**
+ * `offset` の行が表示範囲の外にあるときだけスクロールする。
+ * `nearest` は見える位置までの最小限の移動、既定は前後の行も見える位置への移動
+ */
+export function revealEditorOffset(editor: HTMLTextAreaElement, offset: number, opts: { nearest?: boolean } = {}): void {
+  const { top, left, lineHeight } = locateOffset(editor, offset);
+  const above = top < editor.scrollTop;
+  const below = top + lineHeight > editor.scrollTop + editor.clientHeight;
+  if (above || below) {
+    if (!opts.nearest) return scrollEditorToOffset(editor, offset);
+    editor.scrollTop = above ? top - lineHeight : top + lineHeight * 2 - editor.clientHeight;
   }
-  const targetTop = Math.max(0, top - editor.clientHeight * 0.35);
-  editor.scrollTop = targetTop;
+  scrollHorizontallyTo(editor, left, lineHeight);
   editor.dispatchEvent(new Event("scroll"));
 }
 
@@ -451,11 +456,16 @@ export function expandReplacement(match: RegExpExecArray, template: string): str
 export function buildSearchRegex(query: string, opts: { useRegex: boolean; caseSensitive: boolean }): RegExp | null {
   if (!query) return null;
   const flags = `g${opts.caseSensitive ? "" : "i"}${opts.useRegex ? "m" : ""}`;
-  try {
-    return new RegExp(opts.useRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
-  } catch {
-    return null;
+  const source = opts.useRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // `\p{…}` や絵文字を正しく扱えるよう u フラグを優先し、使えない書き方の式だけ従来の解釈にする
+  for (const mode of ["u", ""]) {
+    try {
+      return new RegExp(source, flags + mode);
+    } catch {
+      // 次の解釈を試す
+    }
   }
+  return null;
 }
 
 /** Every match in `text`. Zero-length matches (`^`, `$`, lookarounds) count too. */
@@ -464,7 +474,8 @@ export function* iterateMatches(regex: RegExp, text: string): Generator<RegExpEx
   let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
     yield m;
-    if (m[0].length === 0) regex.lastIndex += 1;
+    // 絵文字などのサロゲートペアの途中から探し直すと、同じ位置に一致し続ける
+    if (m[0].length === 0) regex.lastIndex += (text.codePointAt(m.index) ?? 0) > 0xffff ? 2 : 1;
   }
 }
 
@@ -632,11 +643,16 @@ export function setupFindReplaceBar(
     btnToggleReplace.setAttribute("aria-expanded", String(showReplace));
 
     // Pre-fill with current single-line selection if available
-    const selected = editor.value.slice(editor.selectionStart, editor.selectionEnd);
-    if (selected && !selected.includes("\n") && selected.length <= 120) {
+    // （選択範囲が今の検索語に一致した箇所なら、入力済みの検索語や正規表現を残す）
+    const { selectionStart, selectionEnd } = editor;
+    const selected = editor.value.slice(selectionStart, selectionEnd);
+    computeMatches();
+    const isOwnMatch = matches.some((s) => s.start === selectionStart && s.end === selectionEnd);
+    if (selected && !isOwnMatch && !selected.includes("\n") && selected.length <= 120) {
       elFindInput.value = selected;
     }
 
+    currentMatchIdx = -1;
     computeMatches();
     if (showReplace && elFindInput.value) {
       elReplaceInput.focus();
