@@ -148,11 +148,12 @@
       const elMessage = document.getElementById("ss-message");
 
       const isPresenterMode = new URLSearchParams(window.location.search).get("presenter") === "1";
-      // 同期するのは、同じ資料（同じ URL）を開いている画面だけ
-      const DECK_ID = window.location.origin + window.location.pathname;
+      // 同期するのは、同じ URL の同じ内容を開いている画面だけ（「▶ 発表」をやり直すと、同じ URL のまま内容が変わる）
+      const DECK_URL = window.location.origin + window.location.pathname;
+      const DECK_ID = DECK_URL + "#" + contentHash();
       const SYNC_CHANNEL_NAME = "lectern-slideshow-sync:" + DECK_ID;
       const SYNC_STORAGE_KEY = "lectern-slideshow-sync-state:" + DECK_ID;
-      const TIMER_STORAGE_KEY = "lectern-slideshow-timer:" + DECK_ID;
+      const TIMER_STORAGE_KEY = "lectern-slideshow-timer:" + DECK_URL;
       const senderId = Math.random().toString(36).slice(2) + "-" + Date.now();
       let syncChannel = null;
       try {
@@ -168,6 +169,15 @@
       let tocOpen = false;
       let helpOpen = false;
       let hudTimer = null;
+
+      function contentHash() {
+        let hash = 0;
+        slides.forEach((s) => {
+          const html = s.outerHTML;
+          for (let i = 0; i < html.length; i++) hash = (Math.imul(hash, 31) + html.charCodeAt(i)) | 0;
+        });
+        return (hash >>> 0).toString(36);
+      }
 
       // 見出しの文字。数式は表示用と読み上げ用の両方が入っているので、片方だけを使う
       function headingText(heading) {
@@ -240,6 +250,8 @@
         const vh = window.innerHeight;
         const scale = Math.min((vw - 24) / 1120, (vh - 24) / 630);
         document.documentElement.style.setProperty("--slide-scale", String(Math.max(0.2, scale)));
+        const sideMargin = (vw - 1120 * Math.max(0.2, scale)) / 2;
+        document.documentElement.style.setProperty("--slide-side-margin", Math.max(0, sideMargin).toFixed(1) + "px");
       }
 
       function renderNotes() {
@@ -288,6 +300,14 @@
             goTo(idx);
           });
           tocList.appendChild(item);
+        });
+      }
+
+      function markCurrentInToc() {
+        tocList?.querySelectorAll(".ss-toc-item").forEach((item, idx) => {
+          item.classList.toggle("is-current", idx === current);
+          if (idx === current) item.setAttribute("aria-current", "true");
+          else item.removeAttribute("aria-current");
         });
       }
 
@@ -402,7 +422,9 @@
       }
 
       function updateMore() {
-        const more = !inOverview && hasMoreBelow(currentScroller());
+        const slide = currentScroller();
+        const more = !inOverview && hasMoreBelow(slide);
+        document.body.classList.toggle("has-tall-slide", !!slide && slide.scrollHeight > slide.clientHeight + 1);
         if (btnMore) btnMore.hidden = isPresenterMode || !more;
         if (isPresenterMode && elPresenterCurrentTitle) {
           elPresenterCurrentTitle.textContent =
@@ -440,7 +462,7 @@
         }
         presenterWindow = window.open(
           targetUrl,
-          "lectern-presenter-view:" + DECK_ID,
+          "lectern-presenter-view:" + DECK_URL,
           "width=1280,height=800,resizable=yes,scrollbars=yes"
         );
         if (presenterWindow) {
@@ -477,6 +499,7 @@
         }
         const frame = document.createElement("div");
         frame.className = "presenter-stage-frame";
+        frame.inert = true;
         const stageRoot = document.createElement("div");
         stageRoot.className = "lecture-render-root presenter-stage-root";
         const themeAttr = root.getAttribute("data-lecture-theme");
@@ -539,6 +562,7 @@
           elProgress.style.width = pct.toFixed(1) + "%";
         }
         renderNotes();
+        if (tocOpen) markCurrentInToc();
         updateMore();
         const targetHash = "#" + (current + 1);
         if (window.location.hash !== targetHash) {
@@ -551,8 +575,13 @@
         const changed = nextIndex !== current;
         current = nextIndex;
         if (!isPresenterMode && inOverview) setOverview(false);
-        renderCurrent();
-        if (changed && !isPresenterMode) slides[current].scrollTop = 0;
+        // 発表者ビューは描き直すとスクロール位置が失われるので、変わったときだけにする
+        if (changed || !isPresenterMode) renderCurrent();
+        if (changed) {
+          appliedScrollTop = -1;
+          if (!isPresenterMode) slides[current].scrollTop = 0;
+          [notesBody, elPresenterNotesBody].forEach((el) => { if (el) el.scrollTop = 0; });
+        }
         const liveRegion = document.getElementById("slide-live-region");
         if (liveRegion && slideMeta[current]) {
           liveRegion.textContent = "スライド " + (current + 1) + " / " + slides.length + ": " + slideMeta[current].title;
@@ -562,20 +591,52 @@
         }
       }
 
+      // 相手の画面や一覧を開く前の位置に合わせる
+      function applyScrollTop(top) {
+        const slide = currentScroller();
+        if (!slide) return;
+        slide.scrollTop = top;
+        appliedScrollTop = slide.scrollTop;
+        updateMore();
+      }
+
+      // 開いた画面や再読み込みした画面に、今の位置を伝える
+      function replyPosition(to) {
+        const reply = { index: current, to: to, sender: senderId, ts: Date.now() };
+        // 発表画面のスライドは、発表者ビューを開いただけでは変えない
+        if (!isPresenterMode) broadcastSync({ ...reply, type: "slide-change", total: slides.length });
+        const top = inOverview ? scrollBeforeOverview : (currentScroller()?.scrollTop ?? 0);
+        if (top > 0) broadcastSync({ ...reply, type: "slide-scroll", top: top });
+      }
+
+      let gotReply = false;
+      function requestPosition() {
+        const request = { type: "sync-request", from: isPresenterMode ? "presenter" : "main", sender: senderId };
+        const opener = isPresenterMode ? window.opener : null;
+        if (!opener || opener.closed) {
+          broadcastSync({ ...request, ts: Date.now() });
+          return;
+        }
+        // 同じ資料を複数のタブで開いているときは、この発表者ビューを開いた画面に合わせる
+        try { opener.postMessage({ ...request, deck: DECK_ID, ts: Date.now() }, "*"); } catch (_) {}
+        setTimeout(() => {
+          if (!gotReply) broadcastSync({ ...request, ts: Date.now() });
+        }, 600);
+      }
+
       function handleSyncMessage(data) {
         if (!data || typeof data !== "object" || data.sender === senderId || data.deck !== DECK_ID) return;
+        if (data.to) {
+          if (data.to !== senderId) return;
+          gotReply = true;
+        }
         if (data.type === "slide-change" && typeof data.index === "number") {
           goTo(data.index, false);
         } else if (data.type === "slide-scroll" && data.index === current && typeof data.top === "number") {
-          const slide = currentScroller();
-          if (!slide || inOverview) return;
-          slide.scrollTop = data.top;
-          appliedScrollTop = slide.scrollTop;
-          updateMore();
-        } else if (data.type === "sync-request" && !isPresenterMode) {
-          broadcastSlide(current);
-          const top = slides[current].scrollTop;
-          if (top > 0) broadcastSync({ type: "slide-scroll", index: current, top: top, sender: senderId, ts: Date.now() });
+          if (inOverview) scrollBeforeOverview = data.top;
+          else applyScrollTop(data.top);
+        } else if (data.type === "sync-request" && (data.from === "presenter") !== isPresenterMode) {
+          replyPosition(data.sender);
         }
       }
 
@@ -589,11 +650,20 @@
         } catch (_) {}
       });
       window.addEventListener("message", (event) => {
+        // 発表画面を再読み込みした後も、発表者ビューへ送れるようにする
+        if (!isPresenterMode && event.data?.deck === DECK_ID && event.source) presenterWindow = event.source;
         handleSyncMessage(event.data);
       });
 
+      let slideBeforeOverview = -1;
+      let scrollBeforeOverview = 0;
+
       function setOverview(enable) {
         if (inOverview === enable) return;
+        if (enable) {
+          slideBeforeOverview = current;
+          scrollBeforeOverview = slides[current].scrollTop;
+        }
         inOverview = enable;
         document.body.classList.toggle("is-overview", enable);
         if (btnOverview) {
@@ -656,6 +726,8 @@
           slides.forEach((slideEl) => root.appendChild(slideEl));
           updateScale();
           renderCurrent();
+          if (current === slideBeforeOverview) applyScrollTop(scrollBeforeOverview);
+          wakeHud();
         }
       }
 
@@ -723,6 +795,14 @@
         if (document.activeElement?.tagName === "BUTTON") document.activeElement.blur();
       });
 
+      // スライドの中のリンクやボタンも、マウスで押した後はフォーカスを残さない
+      document.addEventListener("click", (e) => {
+        const control = e.detail > 0 && e.target instanceof Element
+          ? e.target.closest(".lecture-slide :is(a, button, summary, input[type=checkbox])")
+          : null;
+        if (control) setTimeout(() => { if (document.activeElement === control) control.blur(); }, 0);
+      });
+
       btnPrev?.addEventListener("click", () => goTo(current - 1));
       btnNext?.addEventListener("click", () => goTo(current + 1));
       btnEdgePrev?.addEventListener("click", () => goTo(current - 1));
@@ -738,9 +818,11 @@
       btnHelpClose?.addEventListener("click", () => setHelp(false));
       helpOverlay?.addEventListener("close", () => setHelp(false));
       btnMore?.addEventListener("click", () => scrollCurrent(480));
-      elPresenterCurrentStage?.addEventListener("wheel", (e) => {
-        if (!e.ctrlKey) scrollCurrent(e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY);
-      }, { passive: true });
+      [elPresenterCurrentStage, btnEdgePrev, btnEdgeNext].forEach((el) => {
+        el?.addEventListener("wheel", (e) => {
+          if (!e.ctrlKey) scrollCurrent(e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY);
+        }, { passive: true });
+      });
 
       btnPresenterPrev?.addEventListener("click", () => goTo(current - 1));
       btnPresenterNext?.addEventListener("click", () => goTo(current + 1));
@@ -1006,15 +1088,45 @@
         revealInSlide(found.element);
       });
 
-      // 一覧を表示したまま印刷しても、1 ページに 1 枚ずつ印刷する
-      let overviewBeforePrint = false;
+      // 1 ページに収まらないスライドは、全体が入るまで縮めて印刷する（PDF 出力と同じ）
+      function fitSlidesForPrint() {
+        document.body.classList.add("is-measuring");
+        slides.forEach((slide) => {
+          const set = (name, value) => slide.style.setProperty(name, value, "important");
+          let zoom = 1;
+          while (
+            zoom > 0.3 &&
+            (slide.scrollHeight > slide.clientHeight + 1 || slide.scrollWidth > slide.clientWidth + 1)
+          ) {
+            zoom -= 0.05;
+            set("zoom", zoom.toFixed(2));
+            set("width", 1120 / zoom + "px");
+            set("height", 630 / zoom + "px");
+            slide.style.setProperty("--slide-width", 1120 / zoom + "px");
+          }
+          ["zoom", "width", "height", "--slide-width"].forEach((name) => slide.style.removeProperty(name));
+          if (zoom < 1) slide.style.setProperty("--print-zoom", zoom.toFixed(2));
+        });
+        document.body.classList.remove("is-measuring");
+      }
+
+      // 一覧を表示したまま印刷しても、1 ページに 1 枚ずつ、先頭から印刷する
+      let beforePrint = null;
       window.addEventListener("beforeprint", () => {
-        overviewBeforePrint = inOverview;
+        if (isPresenterMode || beforePrint) return;
+        const overview = inOverview;
         setOverview(false);
+        beforePrint = { overview: overview, top: slides[current].scrollTop };
+        applyScrollTop(0);
+        fitSlidesForPrint();
       });
       window.addEventListener("afterprint", () => {
-        if (overviewBeforePrint) setOverview(true);
-        overviewBeforePrint = false;
+        if (!beforePrint) return;
+        const saved = beforePrint;
+        beforePrint = null;
+        slides.forEach((slide) => slide.style.removeProperty("--print-zoom"));
+        applyScrollTop(saved.top);
+        if (saved.overview) setOverview(true);
       });
 
       // アプリの「スライドショーを開始」は <html data-start-slide="N"> で開始位置を渡す
@@ -1031,12 +1143,13 @@
         setInterval(updateClockDisplay, 1000);
         renderCurrent();
         requestAnimationFrame(scalePresenterStages);
-        broadcastSync({ type: "sync-request", sender: senderId, ts: Date.now() });
+        requestPosition();
       } else {
         updateScale();
         renderCurrent();
         wakeHud();
         if (initial?.element) revealInSlide(initial.element);
+        requestPosition();
         // フォントや画像の読み込みで高さが変わったら、「続き」の印を直す
         window.addEventListener("load", updateMore);
         document.fonts?.ready.then(updateMore);

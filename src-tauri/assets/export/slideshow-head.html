@@ -34,7 +34,8 @@
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55) !important;
       border-radius: 10px !important;
     }
-    body.mode-slideshow .lecture-slide.is-active {
+    body.mode-slideshow .lecture-slide.is-active,
+    body.mode-slideshow.is-measuring .lecture-slide {
       display: flex !important;
     }
 
@@ -86,7 +87,13 @@
     }
     .slideshow-edge-nav.edge-prev { left: 0; }
     .slideshow-edge-nav.edge-next { right: 0; }
+    /* スクロールするスライドでは、右端のスクロールバーに重ねない */
+    body.has-tall-slide .slideshow-edge-nav {
+      width: clamp(12px, var(--slide-side-margin, 52px), 52px);
+    }
     .slideshow-edge-nav span {
+      flex-shrink: 0;
+      pointer-events: none;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -330,6 +337,13 @@
       display: none;
     }
 
+    /* 操作バーと横に並ばない幅では、その上に出す */
+    @media (max-width: 860px) {
+      .slideshow-more {
+        bottom: 68px;
+      }
+    }
+
     /* 狭い画面では操作バーを折り返す */
     @media (max-width: 560px) {
       .slideshow-hud {
@@ -535,6 +549,9 @@
       display: none !important;
     }
     .slideshow-help-card {
+      /* 画面より高いときも、上端までスクロールできるようにする */
+      margin: auto;
+      flex-shrink: 0;
       width: min(500px, 100%);
       border-radius: 14px;
       background: #0f172a;
@@ -867,8 +884,10 @@
         display: flex !important;
         transform: none !important;
         animation: none !important;
-        width: 100vw !important;
-        height: 100vh !important;
+        --slide-width: calc(100vw / var(--print-zoom, 1));
+        zoom: var(--print-zoom, 1) !important;
+        width: calc(100vw / var(--print-zoom, 1)) !important;
+        height: calc(100vh / var(--print-zoom, 1)) !important;
         overflow: hidden !important;
         box-shadow: none !important;
         border: none !important;
