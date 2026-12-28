@@ -3,7 +3,8 @@
           size: A4 portrait;
           margin: 16mm 18mm;
         }
-        body.mode-document .lecture-render-root {
+        /* テーマ CSS の指定が必ず勝つよう、:where() で優先順位を下げる */
+        :where(body.mode-document .lecture-render-root) {
           max-width: 840px;
           margin: 32px auto;
           background: #ffffff;

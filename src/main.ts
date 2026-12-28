@@ -7,6 +7,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import "katex/dist/katex.min.css";
 import "../src-tauri/assets/export/page-slide.css";
 import exportPrintCss from "../src-tauri/assets/export/print.css?raw";
+import { fitForPrint, pageBackgroundCss } from "../src-tauri/assets/export/print-fit.js";
 import "../src-tauri/assets/export/slide-layouts.css";
 import { highlightLectureMarkdown } from "./editor-highlight";
 import { EditHistory, type EditSelection, type HistoryStep } from "./edit-history";
@@ -149,11 +150,15 @@ function shouldEmbedRemoteResources(): boolean {
 }
 
 /** 埋め込めなかった Web 上の画像・フォントの説明（なければ null） */
-function describeRemoteFailures(res: ExportResult): string | null {
+function describeRemoteFailures(res: ExportResult, kind: ExportKind): string | null {
   const failed = res.remote_failed ?? [];
   if (failed.length === 0) return null;
   const shown = failed.slice(0, 3).join(", ");
-  return `Web 上の画像 ${failed.length} 件を埋め込めませんでした（URL のまま出力: ${shown}${failed.length > 3 ? " ほか" : ""}）`;
+  const isPdf = kind === "pdf" || kind === "handout";
+  const list = `${shown}${failed.length > 3 ? " ほか" : ""}`;
+  return isPdf
+    ? `Web 上の画像 ${failed.length} 件を読み込めなかったため、PDF には含まれていません（${list}）`
+    : `Web 上の画像 ${failed.length} 件を埋め込めませんでした（URL のまま出力: ${list}）`;
 }
 
 
@@ -2357,15 +2362,80 @@ async function createNewFileFlow(): Promise<void> {
 // Export to Standalone HTML & High-Quality PDF (with OS Native Save Dialogs)
 // ============================================================================
 
-function getFullyRenderedPreviewHtml(): string {
-  // Temporarily unhide all slides so exported HTML/PDF includes all slides
+/** 表示中のプレビューの複製。画面だけの表示（隠したスライドや注意書き）は取り除く */
+function clonePreview(): HTMLElement {
   const clone = elPreviewContent.cloneNode(true) as HTMLElement;
-  restoreLectureStyles(clone);
   // プレビュー専用の「画像が見つかりません」表示は出力に含めない
   clone.querySelectorAll(".preview-missing-image-note").forEach((n) => n.remove());
   clone.querySelectorAll("img.preview-missing-image").forEach((img) => img.classList.remove("preview-missing-image"));
   clone.querySelectorAll(".lecture-slide").forEach((s) => s.classList.remove("hidden-slide", "is-current-slide"));
-  return clone.innerHTML;
+  return clone;
+}
+
+/** 出力する資料。保存や変換を待つ間にタブを切り替えても、開始したときの資料を出力する */
+interface ExportSource {
+  tabId: string;
+  path: string | null;
+  fileName: string;
+  baseDir: string | null;
+  workspacePath: string;
+  markdown: string;
+  themeId: string;
+  customCss: string;
+}
+
+/** 表示中の資料を出力の対象にする。`retry` が別のタブの資料なら、そのタブの今の内容を使う */
+function exportSource(retry?: ExportSource): ExportSource {
+  if (retry && retry.tabId !== currentTabKey()) {
+    return { ...retry, markdown: editorTabBar?.getTab(retry.tabId)?.content ?? retry.markdown };
+  }
+  const markdown = elEditor.value;
+  return {
+    tabId: currentTabKey(),
+    path: state.currentFilePath || null,
+    fileName: state.currentFileName,
+    baseDir: getCurrentBaseDir(),
+    workspacePath: state.workspacePath,
+    markdown,
+    themeId: themeForCurrentTab(markdown),
+    customCss: currentInlineCss(),
+  };
+}
+
+interface RenderedLecture {
+  html: string;
+  title: string;
+  missingImages: string[];
+}
+
+/** 出力の前に保存し、数式と図まで描画した本文 HTML を作る */
+async function renderForExport(source: ExportSource, mode: ExportMode): Promise<RenderedLecture> {
+  const tab = editorTabBar?.getTab(source.tabId);
+  if (tab?.isDirty && source.path) await saveTabToDisk(source.tabId);
+
+  const isShown = () =>
+    source.tabId === currentTabKey() && source.markdown === elEditor.value && mode === state.mode;
+  if (isShown()) await flushPendingCompile();
+  if (isShown()) {
+    const clone = clonePreview();
+    restoreLectureStyles(clone);
+    return {
+      html: clone.innerHTML,
+      title: state.lastCompileResult?.title ?? "",
+      missingImages: currentMissingImages,
+    };
+  }
+  const res = await invoke<CompileResult>("compile_markdown", {
+    markdown: source.markdown,
+    mode,
+    themeId: source.themeId,
+    baseDir: source.baseDir,
+    workspacePath: source.workspacePath || null,
+  });
+  const offscreen = document.createElement("div");
+  setLectureHtml(offscreen, res.html);
+  await renderMathAndDiagrams(offscreen);
+  return { html: offscreen.innerHTML, title: res.title, missingImages: res.missing_images ?? [] };
 }
 
 // ============================================================================
@@ -2466,7 +2536,6 @@ function setupHandoutDialog(): void {
   });
 }
 
-/** 配布資料 PDF を出力する（outputPath を指定するとダイアログを出さずに上書き） */
 /** ノートを枠に合わせて縮める。入りきらず末尾を省いたスライドの番号を返す */
 function fitHandoutNotes(slides: HandoutSlide[], layout: HandoutLayout): number[] {
   const box = document.createElement("div");
@@ -2494,18 +2563,21 @@ function fitHandoutNotes(slides: HandoutSlide[], layout: HandoutLayout): number[
   return truncated;
 }
 
-async function runHandoutExport(options: HandoutOptions, outputPath?: string): Promise<void> {
+/** 配布資料 PDF を出力する（outputPath を指定するとダイアログを出さずに上書き） */
+async function runHandoutExport(
+  options: HandoutOptions,
+  outputPath?: string,
+  retry?: ExportSource
+): Promise<void> {
   const label = exportKindLabel("handout");
-  if (state.isDirty && state.currentFilePath) {
-    await saveCurrentFile();
-  }
-  await flushPendingCompile();
-  const sourcePath = state.currentFilePath || null;
+  const source = exportSource(retry);
+  const sourcePath = source.path;
   const previous = sourcePath ? exportHistory.get(sourcePath) : null;
   setStatus(outputPath ? `${label}を再出力しています...` : `${label}の保存先を選択してください...`);
   try {
+    const rendered = await renderForExport(source, "slide");
     const container = document.createElement("div");
-    container.innerHTML = await getRenderedBodyHtml("slide");
+    container.innerHTML = rendered.html;
     const slides: HandoutSlide[] = [...container.querySelectorAll<HTMLElement>("section.lecture-slide")].map(
       (section) => ({ html: section.outerHTML, note: section.getAttribute("data-speaker-note") ?? "" })
     );
@@ -2514,18 +2586,18 @@ async function runHandoutExport(options: HandoutOptions, outputPath?: string): P
     const layout = computeHandoutLayout(options);
     const perPage = layout.cols * layout.rows;
     const truncatedNotes = options.notes === "speaker" ? fitHandoutNotes(slides, layout) : [];
-    const title = state.lastCompileResult?.title || state.currentFileName || "";
+    const title = rendered.title || source.fileName;
     let suggestedPath: string | null = previous?.kind === "handout" ? previous.outputPath : null;
     if (!suggestedPath && sourcePath) {
       suggestedPath = sourcePath.replace(/\.(md|markdown)$/i, "") + "-handout.pdf";
     }
     const res = await invoke<ExportResult | null>("export_lecture_handout_pdf", {
       sourcePath,
-      workspacePath: state.workspacePath,
-      markdown: elEditor.value,
+      workspacePath: source.workspacePath,
+      markdown: source.markdown,
       handoutBodyHtml: buildHandoutBody(slides, options, title),
-      themeId: state.currentThemeId,
-      customCss: currentInlineCss() || null,
+      themeId: source.themeId,
+      customCss: source.customCss || null,
       pageWidthMm: layout.pageWidthMm,
       pageHeightMm: layout.pageHeightMm,
       pageCount: Math.ceil(slides.length / perPage),
@@ -2553,13 +2625,14 @@ async function runHandoutExport(options: HandoutOptions, outputPath?: string): P
         { variant: "error" }
       );
     }
-    showMissingImagesToast(`見つからない画像が ${currentMissingImages.length} 件あります（出力には含まれていません）`);
+    showMissingInExport(rendered.missingImages);
+    showRemoteFailures(res, "handout");
   } catch (err) {
     const detail = String(err);
     setStatus(`${label}出力エラー: ${detail}`);
     showActionToast(`${label}出力に失敗しました`, describePdfError(detail), {
       variant: "error",
-      actions: [{ label: "再試行", onClick: () => void runHandoutExport(options, outputPath) }],
+      actions: [{ label: "再試行", onClick: () => void runHandoutExport(options, outputPath, source) }],
     });
   }
 }
@@ -2617,11 +2690,15 @@ async function exportFileForBatch(
   exportHistory.record(file.path, { kind: opts.kind, outputPath: res.output_path, mode });
 
   const warnings: string[] = [];
+  const declaredTheme = frontmatterTheme(markdown);
+  if (declaredTheme && !findTheme(declaredTheme)) {
+    warnings.push(`テーマ「${declaredTheme}」が見つからないため、${DEFAULT_THEME_ID} で出力しました`);
+  }
   const missing = compiled.missing_images ?? [];
   if (missing.length > 0) {
-    warnings.push(`見つからない画像 ${missing.length} 件（${missing.slice(0, 3).join(", ")}${missing.length > 3 ? " ほか" : ""}）`);
+    warnings.push(`見つからない画像 ${missing.length} 件（${missing.slice(0, 3).map(readablePath).join(", ")}${missing.length > 3 ? " ほか" : ""}）`);
   }
-  const remoteFailure = describeRemoteFailures(res);
+  const remoteFailure = describeRemoteFailures(res, opts.kind);
   if (remoteFailure) warnings.push(remoteFailure);
   return { outputPath: res.output_path, warnings };
 }
@@ -2754,31 +2831,22 @@ function updateMissingImagesIndicator(missing: string[]): void {
   elMissingImagesIndicator.textContent = `画像が見つかりません: ${missing.length} 件`;
 }
 
-function showMissingImagesToast(title: string): void {
-  if (currentMissingImages.length === 0) return;
-  const shown = currentMissingImages.slice(0, 5).map(readablePath).join("\n");
-  const more = currentMissingImages.length > 5 ? `\nほか ${currentMissingImages.length - 5} 件` : "";
+function showMissingInExport(missing: string[]): void {
+  showMissingImagesToast(`見つからない画像が ${missing.length} 件あります（出力には含まれていません）`, missing);
+}
+
+function showRemoteFailures(res: ExportResult, kind: ExportKind): void {
+  const detail = describeRemoteFailures(res, kind);
+  if (detail) showActionToast("一部の Web 画像を出力に含められませんでした", detail, { variant: "error" });
+}
+
+function showMissingImagesToast(title: string, missing = currentMissingImages): void {
+  if (missing.length === 0) return;
+  const shown = missing.slice(0, 5).map(readablePath).join("\n");
+  const more = missing.length > 5 ? `\nほか ${missing.length - 5} 件` : "";
   showActionToast(title, `${shown}${more}\n（Markdown ファイルの場所からの相対パスで指定してください）`, {
     variant: "error",
   });
-}
-
-/** 指定モードで KaTeX / Mermaid までレンダリング済みの本文 HTML を返す（表示中と違うモードならオフスクリーンで生成） */
-async function getRenderedBodyHtml(mode: ExportMode): Promise<string> {
-  if (mode === state.mode) {
-    return getFullyRenderedPreviewHtml();
-  }
-  const res = await invoke<CompileResult>("compile_markdown", {
-    markdown: elEditor.value,
-    mode,
-    themeId: state.currentThemeId,
-    baseDir: getCurrentBaseDir(),
-    workspacePath: state.workspacePath || null,
-  });
-  const offscreen = document.createElement("div");
-  setLectureHtml(offscreen, res.html);
-  await renderMathAndDiagrams(offscreen);
-  return offscreen.innerHTML;
 }
 
 const EXPORT_COMMANDS: Record<BatchKind, { command: string }> = {
@@ -2792,41 +2860,41 @@ interface ExportRunOptions {
   mode?: ExportMode;
   /** 指定するとダイアログを出さずにこのパスへ上書き出力する */
   outputPath?: string;
+  /** 再試行のとき、最初に出力しようとした資料 */
+  source?: ExportSource;
 }
 
 /** HTML / PDF / スライドショー HTML の出力（保存 → レンダリング確定 → 出力先選択 → 書き出し） */
 async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise<void> {
   if (kind === "handout") {
-    if (opts.outputPath) await runHandoutExport(
-        exportHistory.get(state.currentFilePath)?.handout ?? loadHandoutOptions(),
-        opts.outputPath
-      );
-    else openHandoutDialog();
+    if (opts.outputPath) {
+      const previousOptions = exportHistory.get(state.currentFilePath)?.handout;
+      await runHandoutExport(previousOptions ?? loadHandoutOptions(), opts.outputPath);
+    } else {
+      openHandoutDialog();
+    }
     return;
   }
+  const source = exportSource(opts.source);
   const label = exportKindLabel(kind);
   const mode: ExportMode = kind === "slideshow" ? "slide" : (opts.mode ?? state.mode);
-  if (state.isDirty && state.currentFilePath) {
-    await saveCurrentFile();
-  }
-  await flushPendingCompile();
-  const sourcePath = state.currentFilePath || null;
+  const sourcePath = source.path;
   const previous = sourcePath ? exportHistory.get(sourcePath) : null;
   setStatus(
     opts.outputPath
       ? `${label}を再出力しています...`
-      : `${label}の保存先を選択してください (テーマ: ${state.currentThemeId})...`
+      : `${label}の保存先を選択してください (テーマ: ${source.themeId})...`
   );
   try {
-    const renderedBodyHtml = await getRenderedBodyHtml(mode);
+    const rendered = await renderForExport(source, mode);
     const res = await invoke<ExportResult | null>(EXPORT_COMMANDS[kind].command, {
       sourcePath,
-      workspacePath: state.workspacePath,
-      markdown: elEditor.value,
-      renderedBodyHtml,
+      workspacePath: source.workspacePath,
+      markdown: source.markdown,
+      renderedBodyHtml: rendered.html,
       mode,
-      themeId: state.currentThemeId,
-      customCss: currentInlineCss() || null,
+      themeId: source.themeId,
+      customCss: source.customCss || null,
       target: {
         outputPath: opts.outputPath ?? null,
         suggestedPath: previous?.kind === kind ? previous.outputPath : null,
@@ -2843,20 +2911,17 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
     }
     setStatus(res.message);
     showExportToast(`${label}出力完了`, res.message, res.output_path);
-    showMissingImagesToast(`見つからない画像が ${currentMissingImages.length} 件あります（出力には含まれていません）`);
-    const remoteFailure = describeRemoteFailures(res);
-    if (remoteFailure) {
-      showActionToast("一部の Web 画像を埋め込めませんでした", remoteFailure, { variant: "error" });
-    }
+    showMissingInExport(rendered.missingImages);
+    showRemoteFailures(res, kind);
   } catch (err) {
     const detail = String(err);
     setStatus(`${label}出力エラー: ${detail}`);
-    const actions: ToastAction[] = [{ label: "再試行", onClick: () => void runExport(kind, opts) }];
+    const actions: ToastAction[] = [{ label: "再試行", onClick: () => void runExport(kind, { ...opts, mode, source }) }];
     if (opts.outputPath) {
-      actions.push({ label: "保存先を選び直す", onClick: () => void runExport(kind, { mode }) });
+      actions.push({ label: "保存先を選び直す", onClick: () => void runExport(kind, { mode, source }) });
     }
     if (kind === "pdf") {
-      actions.push({ label: "印刷ダイアログで代用", onClick: printPreview });
+      actions.push({ label: "印刷ダイアログで代用", onClick: () => void printLecture(source.tabId) });
     }
     showActionToast(
       `${label}出力に失敗しました`,
@@ -2866,14 +2931,35 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
   }
 }
 
-/** プレビューの内容だけを印刷する（画面まわりは styles.css の @media print で隠す） */
-function printPreview(): void {
+/** 資料を OS の印刷ダイアログで印刷する。プレビューの複製を、PDF 出力と同じように調整して使う */
+async function printLecture(tabId: string): Promise<void> {
+  if (tabId !== currentTabKey() && editorTabBar?.getTab(tabId)) editorTabBar.activateTab(tabId);
+  await flushPendingCompile();
+  document.getElementById("print-root")?.remove();
+
+  const isSlide = state.mode === "slide";
+  const lecture = clonePreview();
+  lecture.removeAttribute("id");
+  const printRoot = document.createElement("div");
+  printRoot.id = "print-root";
+  printRoot.className = `mode-${state.mode}`;
+  printRoot.setAttribute("aria-hidden", "true");
+  printRoot.inert = true;
   const style = document.createElement("style");
   style.media = "print";
-  const page = state.mode === "slide" ? "size: 1120px 630px; margin: 0;" : "size: A4 portrait; margin: 16mm 18mm;";
+  const page = isSlide ? "size: 1120px 630px; margin: 0;" : "size: A4 portrait; margin: 16mm 18mm;";
   style.textContent = `@page { ${page} }\n${exportPrintCss}`;
-  document.head.append(style);
-  window.addEventListener("afterprint", () => style.remove(), { once: true });
+  printRoot.append(style, lecture);
+  // 図の中の参照（url(#id)）が、印刷で隠すプレビューではなくこちらを指すよう、先頭に置く
+  document.body.prepend(printRoot);
+
+  await Promise.all(Array.from(lecture.querySelectorAll("img"), (img) => img.decode().catch(() => {})));
+  fitForPrint(lecture, isSlide);
+  if (!isSlide) {
+    const root = ".lecture-render-root".repeat(4);
+    style.textContent += pageBackgroundCss(lecture, `#print-root ${root}`);
+  }
+  window.addEventListener("afterprint", () => printRoot.remove(), { once: true });
   window.print();
 }
 
@@ -2958,24 +3044,21 @@ function setupExportMenu(): void {
 
 /** 現在のスライド（ドキュメント表示中はカーソル位置のスライド）から、既定のブラウザでスライドショーを開始する */
 async function startSlideshowFlow(): Promise<void> {
-  if (state.isDirty && state.currentFilePath) {
-    await saveCurrentFile();
-  }
-  await flushPendingCompile();
+  const source = exportSource();
   const startIndex =
     state.mode === "slide"
       ? state.currentSlideIndex
       : getSlideIndexAtCursor(elEditor.value, elEditor.selectionStart ?? 0);
   setStatus("スライドショーを準備しています...");
   try {
-    const renderedBodyHtml = await getRenderedBodyHtml("slide");
+    const rendered = await renderForExport(source, "slide");
     await invoke<string>("start_slideshow", {
-      sourcePath: state.currentFilePath || null,
-      workspacePath: state.workspacePath,
-      markdown: elEditor.value,
-      renderedBodyHtml,
-      themeId: state.currentThemeId,
-      customCss: currentInlineCss() || null,
+      sourcePath: source.path,
+      workspacePath: source.workspacePath,
+      markdown: source.markdown,
+      renderedBodyHtml: rendered.html,
+      themeId: source.themeId,
+      customCss: source.customCss || null,
       startSlide: startIndex + 1,
     });
     setStatus(`スライド ${startIndex + 1} からスライドショーをブラウザで開きました（F キーで全画面、P キーで発表者ビュー）`);

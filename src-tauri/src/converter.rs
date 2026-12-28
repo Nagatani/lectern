@@ -439,7 +439,13 @@ pub fn compile_lecture_markdown_with_image_mode(
     // HTMLタグ `<img src="...">` で直書きされたローカル画像も Base64 Data URI に変換
     let final_html = rewrite_local_images_in_html(&final_html, base_dir, image_mode);
     let missing_images = if base_dir.is_some() {
-        find_unresolved_local_images(&final_html)
+        let mut missing = find_unresolved_local_images(&final_html);
+        for value in crate::embed::find_missing_css_refs(&final_html, base_dir) {
+            if !missing.contains(&value) {
+                missing.push(value);
+            }
+        }
+        missing
     } else {
         Vec::new()
     };

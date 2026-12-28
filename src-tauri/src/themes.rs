@@ -33,6 +33,14 @@ pub enum CodeTheme {
     Dark,
 }
 
+/// テーマ CSS を読む。先頭の BOM が残ると、最初のセレクターの一部とみなされて効かなくなる
+fn read_css(path: &Path) -> std::io::Result<String> {
+    let css = fs::read_to_string(path)?;
+    Ok(css
+        .strip_prefix('\u{FEFF}')
+        .map_or(css.clone(), str::to_string))
+}
+
 /// テーマ CSS 内の宣言 `lectern-code-theme: light|dark`（コメント内に書く）を読み取る
 pub fn code_theme_from_css(css: &str) -> Option<CodeTheme> {
     const KEY: &str = "lectern-code-theme";
@@ -81,7 +89,7 @@ pub fn code_theme_for_theme(workspace_path: Option<&Path>, theme_id: &str) -> Co
         && file_stem != "..";
     if let (Some(ws), true) = (workspace_path, is_safe_stem) {
         let css_path = ws.join("themes").join(format!("{}.css", file_stem));
-        if let Some(ct) = fs::read_to_string(css_path)
+        if let Some(ct) = read_css(&css_path)
             .ok()
             .as_deref()
             .and_then(code_theme_from_css)
@@ -228,7 +236,7 @@ pub fn list_available_themes(workspace_path: Option<&Path>) -> Vec<ThemeInfo> {
                         .and_then(|s| s.to_str())
                         .unwrap_or("custom")
                         .to_string();
-                    if let Ok(css_content) = fs::read_to_string(&css_path) {
+                    if let Ok(css_content) = read_css(&css_path) {
                         themes.push(custom_theme_info(&stem, &css_content, &css_path));
                     }
                 }
@@ -347,7 +355,7 @@ fn resolve_theme_css_impl(
     // 1. 直接存在する .css ファイルパスが指定された場合 (CLI等)
     let direct_path = Path::new(requested);
     if allow_file_path && direct_path.is_file() {
-        if let Ok(c) = fs::read_to_string(direct_path) {
+        if let Ok(c) = read_css(direct_path) {
             resolved_id = direct_path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -395,6 +403,17 @@ mod tests {
         assert_eq!(id, "secret");
         assert!(css.contains(".x { color: red; }"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_theme() {
+        let dir = std::env::temp_dir().join(format!("lectern-theme-bom-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bom.css");
+        fs::write(&path, "\u{FEFF}.lecture-render-root { color: red; }").unwrap();
+        let css = read_css(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(css.starts_with(".lecture-render-root"));
     }
 
     #[test]

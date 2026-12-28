@@ -1225,8 +1225,8 @@ body.is-resizing * {
   contain: layout paint;
 }
 
-/* Document Mode (A4 Handout Style) */
-.preview-viewport.mode-document .lecture-render-root {
+/* Document Mode (A4 Handout Style)。テーマ CSS の指定が必ず勝つよう、:where() で優先順位を下げる */
+:where(.preview-viewport.mode-document .lecture-render-root) {
   max-width: 820px;
   margin: 0 auto;
   background-color: var(--slide-canvas);
@@ -1282,6 +1282,15 @@ body.is-resizing * {
 /* ==========================================================================
    Lecture Material Typography, Math, Code, Diagrams, Callouts
    ========================================================================== */
+
+/* 長い URL やコードを途中で折り返す（はみ出すと、PDF ではページ全体が縮小される） */
+.lecture-render-root {
+  overflow-wrap: break-word;
+}
+
+.lecture-render-root :is(a, code:not(pre code)) {
+  overflow-wrap: anywhere;
+}
 
 .lecture-doc-header {
   border-bottom: 2px solid var(--brand);
@@ -1974,7 +1983,35 @@ dialog::backdrop {
   background-color: var(--slide-canvas);
 }
 
-/* 印刷ダイアログで代用するとき：プレビューの内容だけを用紙に流し込む */
+/* 印刷ダイアログで代用するとき：調整した内容（#print-root）だけを用紙に流し込む */
+#print-root {
+  position: absolute;
+  top: 0;
+  left: -99999px;
+  width: 174mm;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+#print-root.mode-slide {
+  width: 1120px;
+}
+
+#print-root .lecture-render-root.lecture-render-root.lecture-render-root {
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+}
+
+#print-root .lecture-render-root .lecture-slide.lecture-slide {
+  display: flex;
+  margin: 0 !important;
+  transform: none;
+  overflow: hidden;
+}
+
 @media print {
   html,
   body {
@@ -1983,57 +2020,13 @@ dialog::backdrop {
     background: #ffffff;
   }
 
-  .app-shell,
-  .workspace-grid,
-  .preview-pane.preview-pane,
-  .preview-viewport.preview-viewport {
-    display: block !important;
-    width: auto;
-    max-width: none;
-    height: auto;
-    padding: 0;
-    overflow: visible;
-    background: transparent;
-  }
-
-  .toolbar,
-  .statusbar,
-  .sidebar,
-  .editor-pane,
-  .pane-resizer,
-  .preview-header,
-  #toast-region,
-  dialog {
+  body:has(> #print-root) > :not(#print-root) {
     display: none !important;
   }
 
-  .preview-viewport {
-    contain: none;
-  }
-
-  .lecture-slide.is-current-slide {
-    outline: none;
-  }
-
-  .preview-viewport .lecture-render-root.lecture-render-root {
-    max-width: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    gap: 0;
-    border: none !important;
-    box-shadow: none !important;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-
-  .preview-viewport.mode-slide .lecture-render-root {
-    display: block;
-  }
-
-  .preview-viewport .lecture-render-root .lecture-slide.lecture-slide {
-    display: flex;
-    margin: 0 !important;
-    transform: none;
+  #print-root {
+    position: static;
+    width: auto;
   }
 }
 

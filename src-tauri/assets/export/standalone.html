@@ -347,6 +347,12 @@
       font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif !important;
       color: #1e293b !important;
     }
+    .lecture-render-root {
+      overflow-wrap: break-word;
+    }
+    .lecture-render-root :is(a, code:not(pre code)) {
+      overflow-wrap: anywhere;
+    }
     .slide-footer {
       margin-top: auto;
       padding-top: 10px;

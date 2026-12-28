@@ -23,3 +23,10 @@
       .lecture-render-root :is(tr, img) {
         break-inside: avoid;
       }
+      .lecture-render-root .code-copy-wrap {
+        display: none !important;
+      }
+      /* 画面用の影は、用紙の端やページの境目に筋になって出る */
+      .lecture-render-root.lecture-render-root.lecture-render-root {
+        box-shadow: none !important;
+      }
