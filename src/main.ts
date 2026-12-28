@@ -1361,7 +1361,7 @@ async function writeFileChecked(
   const tab = editorTabBar?.findTabByPath(filePath);
   if (tab?.isMissing) {
     editorTabBar?.setTabMissing(false, tab.id);
-    void fileExplorer?.refresh();
+    void refreshFileList();
   }
   workspaceSearch?.refresh();
   return true;
@@ -1380,7 +1380,7 @@ async function checkExternalChanges(): Promise<void> {
       : `${missing.length} 件のファイルが見つかりません`,
     `${missing.length === 1 ? "" : `${missing.join("、")}。`}他のアプリで削除または名前の変更・移動が行われた可能性があります。内容は未保存の状態で残しています`
   );
-  void fileExplorer?.refresh();
+  void refreshFileList();
 }
 
 /** ファイルが見つからなくなったとき、編集していなかったタブの内容（戻ってきた内容に合わせてよいかの判定用） */
@@ -1622,7 +1622,7 @@ async function saveTabAs(tabId: string): Promise<boolean> {
       // 画像の相対パスの基準が変わるため、プレビューを作り直す
       scheduleCompile();
     }
-    if (state.workspacePath) await fileExplorer?.refresh();
+    if (state.workspacePath) await refreshFileList();
     else await loadWorkspace(dirnameOf(picked), { autoOpen: false });
     if (moved && editorTabBar.getActiveTab()?.id === pickedKey) {
       void fileExplorer?.setActiveFile(picked, { reveal: true });
@@ -1870,6 +1870,7 @@ function setupFileExplorer(): FileExplorerController {
       await revealInExplorer(targetPath);
     },
     onStatus: (msg) => setStatus(msg),
+    onError: reportError,
   });
 }
 
@@ -2194,6 +2195,15 @@ async function restoreBackupsIntoTabs(
   }
 }
 
+/** ファイル一覧を読み直す。フォルダが移動・削除されているなどで失敗したら知らせる */
+async function refreshFileList(): Promise<void> {
+  try {
+    await fileExplorer?.refresh();
+  } catch (err) {
+    reportError("ファイル一覧を更新できませんでした", err);
+  }
+}
+
 async function loadWorkspace(
   workspacePath: string,
   options?: { silentError?: boolean; autoOpen?: boolean }
@@ -2347,7 +2357,7 @@ async function createNewFileFlow(): Promise<void> {
     if (isInsideWorkspace(createdPath)) {
       // 開いているファイルと同じ場所に作った場合も、未保存の変更は無題のタブとして残す
       await releasePathForNewFile(createdPath);
-      await fileExplorer?.refresh();
+      await refreshFileList();
     } else if (!(await switchWorkspace(dirnameOf(createdPath), { autoOpen: false }))) {
       return;
     }
@@ -3391,7 +3401,7 @@ function bindEvents(): void {
           ext,
         });
         if (fileExplorer) {
-          void fileExplorer.refresh();
+          void refreshFileList();
         }
         return relPath;
       },
@@ -3583,7 +3593,7 @@ function bindEvents(): void {
   );
   btnRefreshTree.addEventListener("click", () => {
     if (fileExplorer) {
-      void fileExplorer.refresh();
+      void refreshFileList();
     } else {
       void loadWorkspace(state.workspacePath);
     }
@@ -3714,7 +3724,11 @@ async function handleDroppedPaths(paths: string[]): Promise<void> {
     setStatus(`ドロップされた画像を挿入しました: ${images.length} 件`);
   }
 
-  for (const path of paths.filter((p) => !isImagePath(p))) {
+  const others = paths.filter((p) => !isImagePath(p));
+  // 作業フォルダを切り替えると開いているタブが閉じるので、切り替えるのは多くても 1 回、
+  // 今のフォルダのファイルが混じっていなければ、にする
+  let canSwitch = !others.some(isInsideWorkspace);
+  for (const path of others) {
     try {
       const info = await invoke<DroppedPathInfo>("inspect_dropped_path", { path });
       if (info.is_dir) {
@@ -3728,8 +3742,9 @@ async function handleDroppedPaths(paths: string[]): Promise<void> {
           `「${info.file_name}」には対応していません。Markdown（.md / .markdown）・画像・フォルダをドロップしてください`
         );
       }
-      if (!isInsideWorkspace(info.file_path) && !editorTabBar?.findTabByPath(info.file_path)) {
+      if (canSwitch && !editorTabBar?.findTabByPath(info.file_path)) {
         if (!(await switchWorkspace(info.workspace_path, { autoOpen: false }))) return;
+        canSwitch = false;
       }
       await openFile(info.file_path, info.file_name);
     } catch (err) {
@@ -4398,7 +4413,9 @@ async function confirmUnsavedBeforeClose(opts: {
 async function setupExternalChangeReload(): Promise<void> {
   try {
     await getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (focused) void checkExternalChanges();
+      if (!focused) return;
+      void checkExternalChanges();
+      void fileExplorer?.refreshIfIdle();
     });
   } catch (_) {
     // Ignore when running outside Tauri

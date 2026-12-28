@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{self, AtomicU64};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static PASTE_IMAGE_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -14,6 +15,51 @@ pub struct FileEntry {
     pub is_dir: bool,
     pub can_open: bool,
     pub extension: Option<String>,
+    /// 自分を含むフォルダへ戻るリンク（中を順に調べると終わらない）
+    pub loops_back: bool,
+}
+
+/// 名前の並び順。大文字・小文字を区別せず、数字の部分は数の大きさで比べる（第2回 → 第10回）
+pub fn natural_name_cmp(a: &str, b: &str) -> Ordering {
+    let (lower_a, lower_b) = (a.to_lowercase(), b.to_lowercase());
+    let (mut rest_a, mut rest_b) = (lower_a.as_str(), lower_b.as_str());
+    while let (Some(ca), Some(cb)) = (rest_a.chars().next(), rest_b.chars().next()) {
+        let order = if digit_value(ca).is_some() && digit_value(cb).is_some() {
+            let (na, nb) = (take_digits(&mut rest_a), take_digits(&mut rest_b));
+            na.len().cmp(&nb.len()).then(na.cmp(&nb))
+        } else {
+            rest_a = &rest_a[ca.len_utf8()..];
+            rest_b = &rest_b[cb.len_utf8()..];
+            ca.cmp(&cb)
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    rest_a.len().cmp(&rest_b.len()).then_with(|| a.cmp(b))
+}
+
+/// 半角・全角の数字の値
+fn digit_value(c: char) -> Option<u8> {
+    match c {
+        '0'..='9' => Some(c as u8 - b'0'),
+        '０'..='９' => Some((c as u32 - '０' as u32) as u8),
+        _ => None,
+    }
+}
+
+/// 先頭の数字の並びを取り出す（前の 0 は除く）
+fn take_digits(rest: &mut &str) -> Vec<u8> {
+    let end = rest
+        .find(|c| digit_value(c).is_none())
+        .unwrap_or(rest.len());
+    let digits = rest[..end]
+        .chars()
+        .filter_map(digit_value)
+        .skip_while(|d| *d == 0)
+        .collect();
+    *rest = &rest[end..];
+    digits
 }
 
 /// デフォルトのワークスペースを返す。
@@ -107,8 +153,17 @@ fn collect_entries(current: &Path, out: &mut Vec<FileEntry>) -> Result<(), Strin
         }
     }
 
-    dirs.sort_by_key(|a| a.0.to_lowercase());
-    files.sort_by_key(|a| a.0.to_lowercase());
+    dirs.sort_by(|a, b| natural_name_cmp(&a.0, &b.0));
+    files.sort_by(|a, b| natural_name_cmp(&a.0, &b.0));
+
+    let current_real = fs::canonicalize(current).ok();
+    let loops_back = |path: &Path| {
+        path.is_symlink()
+            && fs::canonicalize(path)
+                .ok()
+                .zip(current_real.as_ref())
+                .is_some_and(|(target, current)| current.starts_with(target))
+    };
 
     // ディレクトリを先頭に配置
     for (name, path) in dirs {
@@ -119,6 +174,7 @@ fn collect_entries(current: &Path, out: &mut Vec<FileEntry>) -> Result<(), Strin
             is_dir: true,
             can_open: false,
             extension: None,
+            loops_back: loops_back(&path),
         });
     }
 
@@ -131,6 +187,7 @@ fn collect_entries(current: &Path, out: &mut Vec<FileEntry>) -> Result<(), Strin
             is_dir: false,
             can_open,
             extension,
+            loops_back: false,
         });
     }
 
@@ -254,7 +311,7 @@ fn write_file(file_path: &Path, content: &[u8]) -> Result<(), String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "untitled".to_string());
-    let seq = ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let seq = ATOMIC_WRITE_COUNTER.fetch_add(1, atomic::Ordering::Relaxed);
     let temp_path = parent.join(format!(
         ".{}.lectern-tmp-{}-{}",
         file_name,
@@ -363,9 +420,22 @@ pub fn today_local_ymd() -> String {
 
 /// 新規講義資料の初期テンプレート（フロントマター＋サンプル本文）
 pub fn new_lecture_template(title: &str, date: &str) -> String {
+    let title_value = frontmatter_value(title);
     format!(
-        "---\ncourse: 講義科目名\ntitle: {title}\ndescription: この講義資料の概要や学習目標を簡潔に記述します。\nauthor: 担当教員\ndate: {date}\ntheme: handout\n---\n\n# {title}\n\nここに講義の導入や到達目標を記述します。\n\n> [!NOTE]\n> **ポイント**: 数式 $E = mc^2$ やコードブロック、Mermaid図表を記述できます。\n\n---\n\n# 2. 数式とアルゴリズムの例\n\n$$\n\\sum_{{i=1}}^{{n}} i = \\frac{{n(n+1)}}{{2}}\n$$\n\n```rust\nfn main() {{\n    println!(\"Hello, Lectern!\");\n}}\n```\n"
+        "---\ncourse: 講義科目名\ntitle: {title_value}\ndescription: この講義資料の概要や学習目標を簡潔に記述します。\nauthor: 担当教員\ndate: {date}\ntheme: handout\n---\n\n# {title}\n\nここに講義の導入や到達目標を記述します。\n\n> [!NOTE]\n> **ポイント**: 数式 $E = mc^2$ やコードブロック、Mermaid図表を記述できます。\n\n---\n\n# 2. 数式とアルゴリズムの例\n\n$$\n\\sum_{{i=1}}^{{n}} i = \\frac{{n(n+1)}}{{2}}\n$$\n\n```rust\nfn main() {{\n    println!(\"Hello, Lectern!\");\n}}\n```\n"
     )
+}
+
+/// フロントマターの値として書く。コメントや引用符と読まれる文字を含むときは、引用符で囲む
+fn frontmatter_value(value: &str) -> String {
+    let is_plain = !value.contains(['#', '"', '\'', '\\', ':'])
+        && !value.starts_with([
+            '&', '*', '!', '|', '>', '%', '@', '`', '[', '{', '-', '?', ',',
+        ]);
+    if is_plain {
+        return value.to_string();
+    }
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<PathBuf, String> {
@@ -583,7 +653,7 @@ pub fn save_pasted_image(base_dir: &Path, image_bytes: &[u8], ext: &str) -> Resu
         .unwrap_or(0);
 
     let (filename, target_path) = loop {
-        let counter = PASTE_IMAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let counter = PASTE_IMAGE_COUNTER.fetch_add(1, atomic::Ordering::Relaxed);
         let candidate_name = format!("paste_{}_{}.{}", unix_ms, counter, safe_ext);
         let candidate_path = images_dir.join(&candidate_name);
         if !candidate_path.exists() {
@@ -605,12 +675,12 @@ pub fn save_pasted_image(base_dir: &Path, image_bytes: &[u8], ext: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{self, AtomicU64};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn make_temp_dir(label: &str) -> PathBuf {
-        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let id = TEST_COUNTER.fetch_add(1, atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "lectern_fs_ops_{}_{}_{}",
             label,
@@ -644,6 +714,54 @@ mod tests {
         write_output_file(&file, b"new").unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"new");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn names_are_ordered_by_the_numbers_in_them() {
+        let mut names = vec![
+            "第10回.md",
+            "第2回.md",
+            "b.md",
+            "A.md",
+            "第1回.md",
+            "第１１回.md",
+            "02.md",
+            "1.md",
+            "1-a.md",
+            "a.md",
+        ];
+        names.sort_by(|a, b| natural_name_cmp(a, b));
+        assert_eq!(
+            names,
+            [
+                "1-a.md",
+                "1.md",
+                "02.md",
+                "A.md",
+                "a.md",
+                "b.md",
+                "第1回.md",
+                "第2回.md",
+                "第10回.md",
+                "第１１回.md"
+            ]
+        );
+    }
+
+    #[test]
+    fn template_title_survives_symbols_in_the_file_name() {
+        for title in [
+            "演習 #1",
+            "第3回: 導入 #2 [演習]",
+            "\"引用\"について",
+            "'25年度 計画",
+            "a\\b",
+            "- x",
+        ] {
+            let md = new_lecture_template(title, "2026-12-06");
+            let compiled = crate::converter::compile_lecture_markdown(&md, "document");
+            assert_eq!(compiled.title, title);
+        }
     }
 
     #[test]

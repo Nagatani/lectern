@@ -43,6 +43,8 @@ pub struct SearchResponse {
     pub files: Vec<SearchFileResult>,
     pub total_hits: usize,
     pub truncated: bool,
+    /// 調べられなかったファイル（UTF-8 以外、大きすぎる、読み取れない）の相対パス
+    pub skipped: Vec<String>,
 }
 
 pub fn build_matcher(query: &str, case_sensitive: bool, use_regex: bool) -> Result<Regex, String> {
@@ -64,7 +66,8 @@ fn utf16_len(s: &str) -> usize {
 
 /// 1 つのファイル内容からヒットを集める（`limit` 件まで）
 pub fn search_text(content: &str, matcher: &Regex, limit: usize) -> Vec<SearchHit> {
-    let normalized = content.replace("\r\n", "\n");
+    // エディタと同じく、CR だけの改行も LF にそろえる
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     let mut hits = Vec::new();
     for (idx, line) in normalized.split('\n').enumerate() {
         for m in matcher.find_iter(line) {
@@ -140,7 +143,12 @@ fn collect_markdown_files(
         return;
     };
     let mut entries: Vec<_> = read_dir.flatten().collect();
-    entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+    entries.sort_by(|a, b| {
+        crate::fs_ops::natural_name_cmp(
+            &a.file_name().to_string_lossy(),
+            &b.file_name().to_string_lossy(),
+        )
+    });
     let mut subdirs = Vec::new();
     for entry in entries {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -176,6 +184,7 @@ pub fn search_workspace(
             files: Vec::new(),
             total_hits: 0,
             truncated: false,
+            skipped: Vec::new(),
         });
     }
     if !root.is_dir() {
@@ -188,18 +197,25 @@ pub fn search_workspace(
     let mut files = Vec::new();
     let mut total_hits = 0;
     let mut truncated = false;
+    let mut skipped = Vec::new();
     for path in paths {
         if total_hits >= MAX_TOTAL_HITS {
             truncated = true;
             break;
         }
-        if fs::metadata(&path)
-            .map(|m| m.len() > MAX_FILE_BYTES)
-            .unwrap_or(true)
-        {
-            continue;
-        }
-        let Ok(content) = crate::fs_ops::read_file_utf8(&path) else {
+        let rel_path = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let is_searchable = fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_FILE_BYTES);
+        let content = if is_searchable {
+            crate::fs_ops::read_file_utf8(&path).ok()
+        } else {
+            None
+        };
+        let Some(content) = content else {
+            skipped.push(rel_path);
             continue;
         };
         let remaining = MAX_TOTAL_HITS - total_hits;
@@ -212,11 +228,6 @@ pub fn search_workspace(
             continue;
         }
         total_hits += hits.len();
-        let rel_path = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
         files.push(SearchFileResult {
             path: path.to_string_lossy().to_string(),
             rel_path,
@@ -228,12 +239,28 @@ pub fn search_workspace(
         files,
         total_hits,
         truncated,
+        skipped,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lone_carriage_returns_end_lines_and_unreadable_files_are_reported() {
+        let matcher = build_matcher("探す", false, false).unwrap();
+        let hits = search_text("一\r二\r\n探す", &matcher, 10);
+        assert_eq!((hits[0].line, hits[0].column), (3, 0));
+
+        let dir = std::env::temp_dir().join(format!("lectern_skipped_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("sjis.md"), [0x82u8, 0xa0, 0x82, 0xa2]).unwrap();
+        fs::write(dir.join("ok.md"), "本文").unwrap();
+        let res = search_workspace(&dir, "あい", false, false).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((res.total_hits, res.skipped), (0, vec!["sjis.md".into()]));
+    }
 
     #[cfg(unix)]
     #[test]

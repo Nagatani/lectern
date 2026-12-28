@@ -24,6 +24,8 @@ export interface WorkspaceSearchResponse {
   files: WorkspaceSearchFile[];
   total_hits: number;
   truncated: boolean;
+  /** 調べられなかったファイル（UTF-8 以外、4MB 超、読み取れない）の相対パス */
+  skipped: string[];
 }
 
 export interface WorkspaceSearchQuery {
@@ -98,13 +100,17 @@ export function createWorkspaceSearch(opts: WorkspaceSearchOptions): WorkspaceSe
 
   function render(res: WorkspaceSearchResponse, q: WorkspaceSearchQuery): void {
     opts.results.replaceChildren();
-    if (res.total_hits === 0) {
-      opts.summary.textContent = "一致するものはありません";
-      return;
-    }
     opts.summary.textContent =
-      `${res.files.length} ファイル・${res.total_hits} 件` +
-      (res.truncated ? "（多すぎるため途中まで表示）" : "");
+      res.total_hits === 0
+        ? "一致するものはありません"
+        : `${res.files.length} ファイル・${res.total_hits} 件` +
+          (res.truncated ? "（多すぎるため途中まで表示）" : "");
+    if (res.skipped.length > 0) {
+      const skipped = document.createElement("div");
+      skipped.textContent = `調べられなかったファイル: ${res.skipped.length} 件（UTF-8 以外、4MB 超など）`;
+      skipped.title = res.skipped.join("\n");
+      opts.summary.append(skipped);
+    }
 
     for (const file of res.files) {
       const group = document.createElement("li");
@@ -201,7 +207,8 @@ export function createWorkspaceSearch(opts: WorkspaceSearchOptions): WorkspaceSe
     schedule();
   });
   opts.input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.isComposing) {
+    if (e.isComposing || e.keyCode === 229) return; // 日本語入力の変換中
+    if (e.key === "Enter") {
       e.preventDefault();
       schedule(0);
     } else if (e.key === "Escape") {
