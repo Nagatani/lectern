@@ -394,7 +394,6 @@ export function deleteEntryInTabState(
 
 export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarController {
   let state: EditorTabState = { tabs: [], activeTabId: null };
-  let draggedTabId: string | null = null;
   /** Old ID → new ID, so that work started before a rename or first save still finds its tab. */
   const renamedIds = new Map<string, string>();
   let contextMenuEl: HTMLDivElement | null = null;
@@ -549,6 +548,16 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
           void controller.closeAllTabs();
         },
       },
+      {
+        label: "左へ移動",
+        disabled: idx <= 0,
+        action: () => controller.reorderTab(tab.id, state.tabs[idx - 1].id),
+      },
+      {
+        label: "右へ移動",
+        disabled: !hasRight,
+        action: () => controller.reorderTab(tab.id, state.tabs[idx + 1].id),
+      },
     ];
 
     for (const item of items) {
@@ -575,6 +584,65 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
     menu.style.left = `${Math.max(8, clampedX)}px`;
     menu.style.top = `${Math.max(8, clampedY)}px`;
     contextMenuEl = menu;
+  };
+
+  const tabItemAt = (x: number, y: number): HTMLElement | null => {
+    const item = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-tab-id]") ?? null;
+    return item && tablistEl.contains(item) ? item : null;
+  };
+
+  /**
+   * Reorders tabs by dragging. Uses pointer events because the webview's native file drop handling
+   * swallows HTML5 drag-and-drop.
+   */
+  const startTabDrag = (tabId: string, start: PointerEvent): void => {
+    let dragging = false;
+    const mark = (target: HTMLElement | null): void => {
+      for (const el of tablistEl.querySelectorAll<HTMLElement>("[data-tab-id]")) {
+        el.classList.toggle("is-dragging", dragging && el.dataset.tabId === tabId);
+        el.classList.toggle("is-drag-over", dragging && el === target && el.dataset.tabId !== tabId);
+      }
+    };
+    const onMove = (e: PointerEvent): void => {
+      if (e.pointerId !== start.pointerId) return;
+      if (Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) > 5) dragging = true;
+      if (dragging) mark(tabItemAt(e.clientX, e.clientY));
+    };
+    const finish = (): void => {
+      dragging = false;
+      mark(null);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", finish);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+    const onUp = (e: PointerEvent): void => {
+      if (e.pointerId !== start.pointerId) return;
+      const targetId = dragging ? tabItemAt(e.clientX, e.clientY)?.dataset.tabId : undefined;
+      if (dragging) {
+        // The click that follows a drag must not switch tabs
+        const swallow = (click: MouseEvent): void => {
+          click.stopPropagation();
+          click.preventDefault();
+        };
+        window.addEventListener("click", swallow, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+      }
+      finish();
+      if (targetId && targetId !== tabId) controller.reorderTab(tabId, targetId);
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape" || !dragging) return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", finish);
+    window.addEventListener("keydown", onKeyDown, true);
   };
 
   const render = (): void => {
@@ -613,7 +681,6 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
       if (tab.isDirty) tabItem.classList.add("is-dirty");
       if (tab.isMissing) tabItem.classList.add("is-missing");
       tabItem.dataset.tabId = tab.id;
-      tabItem.draggable = true;
 
       // Primary interactive tab button (role="tab")
       const tabBtn = document.createElement("button");
@@ -668,42 +735,9 @@ export function createEditorTabBar(deps: EditorTabBarDeps): EditorTabBarControll
         openContextMenu(tab, e.clientX, e.clientY);
       });
 
-      // Drag & Drop reordering
-      tabItem.addEventListener("dragstart", (e) => {
-        draggedTabId = tab.id;
-        tabItem.classList.add("is-dragging");
-        if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", tab.id);
-        }
-      });
-
-      tabItem.addEventListener("dragover", (e) => {
-        if (!draggedTabId || draggedTabId === tab.id) return;
-        e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-        tabItem.classList.add("is-drag-over");
-      });
-
-      tabItem.addEventListener("dragleave", () => {
-        tabItem.classList.remove("is-drag-over");
-      });
-
-      tabItem.addEventListener("drop", (e) => {
-        e.preventDefault();
-        tabItem.classList.remove("is-drag-over");
-        if (draggedTabId && draggedTabId !== tab.id) {
-          controller.reorderTab(draggedTabId, tab.id);
-        }
-        draggedTabId = null;
-      });
-
-      tabItem.addEventListener("dragend", () => {
-        draggedTabId = null;
-        tabItem.classList.remove("is-dragging");
-        tablistEl.querySelectorAll(".is-drag-over").forEach((el) => {
-          el.classList.remove("is-drag-over");
-        });
+      tabItem.addEventListener("pointerdown", (e) => {
+        const onCloseButton = (e.target as HTMLElement).closest(".editor-tab-close");
+        if (e.button === 0 && e.pointerType !== "touch" && !onCloseButton) startTabDrag(tab.id, e);
       });
 
       // Close button (shows ● dot when dirty, × on hover/focus — exact VSCode UX)
