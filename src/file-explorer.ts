@@ -12,6 +12,8 @@ export interface ExplorerFileEntry {
   is_dir: boolean;
   can_open: boolean;
   extension: string | null;
+  /** A link back to a folder that contains it */
+  loops_back?: boolean;
 }
 
 export interface FileExplorerDeps {
@@ -48,6 +50,8 @@ export interface FileExplorerDeps {
 
   /** Optional status/activity log callback */
   onStatus?: (message: string) => void;
+  /** Reports a failure the user would otherwise miss */
+  onError?: (title: string, detail: unknown) => void;
   /** Optional callback after an entry is renamed */
   onEntryRenamed?: (oldPath: string, newPath: string, isDir: boolean) => void;
   /** Optional callback after an entry is deleted */
@@ -57,7 +61,7 @@ export interface FileExplorerDeps {
 }
 
 /** 絞り込みで中身を調べるフォルダの深さと数の上限（リンクの循環や巨大なフォルダへの備え） */
-const FILTER_MAX_DEPTH = 8;
+const FILTER_MAX_DEPTH = 16;
 const FILTER_MAX_FOLDERS = 2000;
 
 export interface FileExplorerController {
@@ -68,6 +72,8 @@ export interface FileExplorerController {
   ): Promise<ExplorerFileEntry[]>;
   /** Reload the current workspace root and all currently expanded folders */
   refresh(): Promise<void>;
+  /** Pick up changes made by other apps, unless a name is being typed or a menu is open */
+  refreshIfIdle(): Promise<void>;
   /** Update the active file highlight and optionally auto-expand & scroll to reveal it */
   setActiveFile(filePath: string, options?: { reveal?: boolean }): Promise<void>;
   /** Collapse all expanded folders */
@@ -152,6 +158,11 @@ export function isHiddenFromTree(name: string): boolean {
   return name.startsWith(".") || ["node_modules", "target", "dist"].includes(name);
 }
 
+/** 比較用の文字列。大文字・小文字と、濁点の表記（NFC / NFD）の違いをなくす */
+export function foldFileName(text: string): string {
+  return text.normalize("NFC").toLowerCase();
+}
+
 /** 日本語入力の変換を確定する Enter などを、操作として扱わないための判定 */
 function isImeKey(ev: KeyboardEvent): boolean {
   return ev.isComposing || ev.keyCode === 229;
@@ -199,7 +210,9 @@ function getFileIconSpec(entry: ExplorerFileEntry): { svg: string; cls: string }
   return { svg: SVG_FILE_GENERIC, cls: "" };
 }
 
-function appendHighlightedText(container: HTMLElement, text: string, query: string): void {
+function appendHighlightedText(container: HTMLElement, name: string, rawQuery: string): void {
+  const text = name.normalize("NFC");
+  const query = rawQuery.normalize("NFC");
   container.textContent = "";
   if (!query) {
     container.textContent = text;
@@ -320,10 +333,13 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
   let filterLoadTimer: ReturnType<typeof setTimeout> | null = null;
   let filterLoading = false;
   let filterLoadGeneration = 0;
+  /** 上限に達して、調べていないフォルダが残っている */
+  let filterIncomplete = false;
 
   function scheduleFilterLoad(): void {
     filterLoadGeneration += 1;
     filterLoading = false;
+    filterIncomplete = false;
     if (filterLoadTimer) clearTimeout(filterLoadTimer);
     filterLoadTimer = null;
     if (!filterQuery.trim()) return;
@@ -349,10 +365,11 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
         if (!isCurrent()) return;
       }
       level = level.flatMap((dir) =>
-        (dirChildrenCache.get(dir) ?? []).filter((e) => e.is_dir).map((e) => e.path)
+        (dirChildrenCache.get(dir) ?? []).filter((e) => e.is_dir && !e.loops_back).map((e) => e.path)
       );
     }
-    if (!filterLoading) return;
+    filterIncomplete = level.length > 0 || loaded >= FILTER_MAX_FOLDERS;
+    if (!filterLoading && !filterIncomplete) return;
     filterLoading = false;
     renderTree();
   }
@@ -536,10 +553,10 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
   // --------------------------------------------------------------------------
 
   function entryMatchesFilter(entry: ExplorerFileEntry, queryLower: string): boolean {
-    if (entry.name.toLowerCase().includes(queryLower)) {
+    if (foldFileName(entry.name).includes(queryLower)) {
       return true;
     }
-    const rel = getRelativePath(currentRootPath, entry.path).toLowerCase();
+    const rel = foldFileName(getRelativePath(currentRootPath, entry.path));
     return rel.includes(queryLower);
   }
 
@@ -558,7 +575,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     queryTrimmed: string
   ): ExplorerFileEntry[] {
     if (!queryTrimmed) return entries;
-    const q = queryTrimmed.toLowerCase();
+    const q = foldFileName(queryTrimmed);
     return entries.filter((entry) => {
       if (entryMatchesFilter(entry, q)) return true;
       if (entry.is_dir && hasMatchingDescendant(entry.path, q)) return true;
@@ -867,7 +884,18 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       if (refocusTree) treeEl.focus();
     };
 
-    const commit = async () => {
+    /** 確定できなかったとき。欄の外を選んで確定した場合は、フォーカスを奪い返さず、取り消して知らせる */
+    const fail = (msg: string, fromBlur: boolean) => {
+      if (fromBlur) {
+        cancel(false);
+        deps.onError?.(kind === "folder" ? "フォルダを作成しませんでした" : "ファイルを作成しませんでした", msg);
+        return;
+      }
+      showError(msg);
+      input.focus();
+    };
+
+    const commit = async (fromBlur = false) => {
       if (finished || submitting) return;
       const raw = input.value.trim();
       if (!raw) {
@@ -876,14 +904,12 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       }
       const validationErr = validateInlineName(raw);
       if (validationErr) {
-        showError(validationErr);
-        input.focus();
+        fail(validationErr, fromBlur);
         return;
       }
       if (isHiddenFromTree(kind === "folder" || isMarkdownPath(raw) ? raw : `${raw}.md`) && hiddenNameWarned !== raw) {
         hiddenNameWarned = raw;
-        showError("この名前は一覧に表示されません。もう一度 Enter を押すと作成します");
-        input.focus();
+        fail(`この名前は一覧に表示されません。${fromBlur ? "Enter" : "もう一度 Enter"} を押すと作成します`, fromBlur);
         return;
       }
 
@@ -904,6 +930,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
           selectedPath = createdPath;
           renderTree();
           scrollPathIntoView(createdPath);
+          if (!fromBlur) treeEl.focus();
 
           if (kind === "file" && isMarkdownPath(createdPath)) {
             await deps.onOpenFile(createdPath, basenamePath(createdPath));
@@ -914,9 +941,8 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       } catch (err) {
         submitting = false;
         input.disabled = false;
-        showError(String(err));
-        input.focus();
-        input.select();
+        fail(String(err), fromBlur);
+        if (!fromBlur) input.select();
       }
     };
 
@@ -941,7 +967,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     input.addEventListener("blur", () => {
       if (finished || submitting) return;
       if (input.value.trim() && !hiddenNameWarned) {
-        void commit();
+        void commit(true);
       } else {
         cancel(false);
       }
@@ -998,7 +1024,18 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       if (refocusTree) treeEl.focus();
     };
 
-    const commit = async () => {
+    /** 確定できなかったとき。欄の外を選んで確定した場合は、フォーカスを奪い返さず、取り消して知らせる */
+    const fail = (msg: string, fromBlur: boolean) => {
+      if (fromBlur) {
+        cancel(false);
+        deps.onError?.(`「${entry.name}」の名前を変更しませんでした`, msg);
+        return;
+      }
+      showError(msg);
+      input.focus();
+    };
+
+    const commit = async (fromBlur = false) => {
       if (finished || submitting) return;
       const nextName = input.value.trim();
       if (!nextName || nextName === entry.name) {
@@ -1007,14 +1044,12 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       }
       const validationErr = validateInlineName(nextName);
       if (validationErr) {
-        showError(validationErr);
-        input.focus();
+        fail(validationErr, fromBlur);
         return;
       }
       if (isHiddenFromTree(nextName) && hiddenNameWarned !== nextName) {
         hiddenNameWarned = nextName;
-        showError("この名前は一覧に表示されません。もう一度 Enter を押すと変更します");
-        input.focus();
+        fail(`この名前は一覧に表示されません。${fromBlur ? "Enter" : "もう一度 Enter"} を押すと変更します`, fromBlur);
         return;
       }
 
@@ -1052,12 +1087,14 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
           }
         }
 
-        if (selectedPath === entry.path) {
-          selectedPath = newPath;
-        }
-        if (activeFilePath === entry.path) {
-          activeFilePath = newPath;
-        }
+        const oldPrefix = `${normalizeSlash(entry.path)}/`;
+        const moved = (path: string): string => {
+          if (path === entry.path) return newPath;
+          const isInside = entry.is_dir && normalizeSlash(path).startsWith(oldPrefix);
+          return isInside ? newPath + path.slice(entry.path.length) : path;
+        };
+        if (selectedPath) selectedPath = moved(selectedPath);
+        activeFilePath = moved(activeFilePath);
 
         deps.onEntryRenamed?.(entry.path, newPath, entry.is_dir);
 
@@ -1077,11 +1114,11 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
         renderTree();
         scheduleFilterLoad();
         scrollPathIntoView(newPath);
+        if (!fromBlur) treeEl.focus();
       } catch (err) {
         submitting = false;
         input.disabled = false;
-        showError(String(err));
-        input.focus();
+        fail(String(err), fromBlur);
       }
     };
 
@@ -1109,7 +1146,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
       if (finished || submitting) return;
       const trimmed = input.value.trim();
       if (trimmed && trimmed !== entry.name && !hiddenNameWarned) {
-        void commit();
+        void commit(true);
       } else {
         cancel(false);
       }
@@ -1134,18 +1171,25 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
   function updateSelectionAndActiveClasses(): void {
     const rows = treeEl.querySelectorAll<HTMLElement>(".fe-row[data-path]");
-    rows.forEach((row) => {
+    let selectedItemId = "";
+    rows.forEach((row, idx) => {
+      row.closest("li")!.id = `fe-item-${idx}`;
       const p = row.dataset.path ?? "";
       const isSelected = selectedPath === p;
       const isActive = activeFilePath === p && row.classList.contains("is-openable");
       row.classList.toggle("is-selected", isSelected);
       row.classList.toggle("is-active", isActive);
+      const item = row.closest("li");
+      item?.setAttribute("aria-selected", String(isSelected));
+      if (item && isSelected) selectedItemId = item.id;
       if (isActive) {
         row.setAttribute("aria-current", "true");
       } else {
         row.removeAttribute("aria-current");
       }
     });
+    if (selectedItemId) treeEl.setAttribute("aria-activedescendant", selectedItemId);
+    else treeEl.removeAttribute("aria-activedescendant");
   }
 
   function scrollPathIntoView(targetPath: string): void {
@@ -1208,7 +1252,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     for (const entry of visibleEntries) {
       if (entry.is_dir) {
         const isFilterExpanded =
-          queryTrimmed.length > 0 && hasMatchingDescendant(entry.path, queryTrimmed.toLowerCase());
+          queryTrimmed.length > 0 && hasMatchingDescendant(entry.path, foldFileName(queryTrimmed));
         const isOpen = expandedDirs.has(entry.path) || isFilterExpanded;
 
         const li = document.createElement("li");
@@ -1435,6 +1479,13 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
     const rootEntries = dirChildrenCache.get(currentRootPath) ?? [];
     renderEntries(treeEl, currentRootPath, rootEntries, 0);
+    if (filterIncomplete) {
+      const note = document.createElement("li");
+      note.className = "fe-empty";
+      note.textContent = "フォルダが多いか深いため、一部は調べていません";
+      treeEl.appendChild(note);
+    }
+    updateSelectionAndActiveClasses();
 
     treeEl.scrollTop = scrollTop;
   }
@@ -1465,6 +1516,22 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     }
   }
 
+  /** キーボードでメニューを開いた時刻（続けて届く contextmenu で、別のメニューに替えないため） */
+  let keyboardMenuAt = 0;
+
+  function openContextMenuForSelection(): void {
+    const entry = selectedPath ? entryByPath.get(selectedPath) : undefined;
+    const row = getVisibleRows().find((r) => r.dataset.path === selectedPath);
+    row?.scrollIntoView({ block: "nearest" });
+    const box = (row ?? treeEl).getBoundingClientRect();
+    openContextMenu(
+      box.left + 24,
+      row ? box.bottom : box.top + 24,
+      entry && row ? buildContextMenuForEntry(entry) : buildContextMenuForRoot()
+    );
+    contextMenuEl.querySelector<HTMLButtonElement>(".fe-menu-item")?.focus();
+  }
+
   const onTreeKeyDown = (ev: KeyboardEvent) => {
     const target = ev.target as HTMLElement | null;
     if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
@@ -1476,6 +1543,13 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
         ev.preventDefault();
         startRename(selectedPath);
       }
+      return;
+    }
+
+    if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) {
+      ev.preventDefault();
+      keyboardMenuAt = Date.now();
+      openContextMenuForSelection();
       return;
     }
 
@@ -1539,6 +1613,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
   const onTreeContextMenu = (ev: MouseEvent) => {
     if (ev.defaultPrevented) return;
     ev.preventDefault();
+    if (Date.now() - keyboardMenuAt < 1000) return;
     openContextMenu(ev.clientX, ev.clientY, buildContextMenuForRoot());
   };
 
@@ -1549,34 +1624,50 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
   // Controller Methods
   // --------------------------------------------------------------------------
 
+  /** 最後に始めた読み込みの番号（遅れて終わった古い読み込みで、一覧を戻さないため） */
+  let loadRequest = 0;
+
   async function loadRoot(
     workspacePath: string,
     options?: { preserveExpanded?: boolean }
   ): Promise<ExplorerFileEntry[]> {
+    const request = ++loadRequest;
     const isSame = currentRootPath === workspacePath;
+    const keepsFolders = isSame || Boolean(options?.preserveExpanded);
+
+    // 読み込めなかったときに今の一覧が残るよう、読み終えてから差し替える
+    const loaded = new Map([[workspacePath, await deps.listDirectory(workspacePath)]]);
+    const unreadable = new Set<string>();
+    if (keepsFolders) {
+      await Promise.all(
+        [...expandedDirs].map(async (dir) => {
+          try {
+            loaded.set(dir, await deps.listDirectory(dir));
+          } catch {
+            unreadable.add(dir);
+          }
+        })
+      );
+    }
+    const rootEntries = loaded.get(workspacePath)!;
+    if (request !== loadRequest) return rootEntries;
+
     currentRootPath = workspacePath;
     activeFilePath = deps.getActiveFilePath();
     inlineCreate = null;
     inlineRenamePath = null;
     closeContextMenu();
 
-    dirChildrenCache.clear();
-    if (!isSame && !options?.preserveExpanded) {
+    if (!keepsFolders) {
       expandedDirs.clear();
       selectedPath = activeFilePath || null;
     }
-
-    const rootEntries = await fetchDir(workspacePath, true);
-
-    // Reload any preserved expanded folders
-    const dirsToReload = Array.from(expandedDirs);
-    for (const dir of dirsToReload) {
-      try {
-        await fetchDir(dir, true);
-      } catch {
-        expandedDirs.delete(dir);
-      }
+    for (const dir of unreadable) expandedDirs.delete(dir);
+    // 読み込んでいる間に開いたフォルダの中身は残す
+    for (const dir of dirChildrenCache.keys()) {
+      if (!expandedDirs.has(dir)) dirChildrenCache.delete(dir);
     }
+    for (const [dir, entries] of loaded) dirChildrenCache.set(dir, entries);
 
     rebuildEntryIndex();
     renderTree();
@@ -1588,6 +1679,21 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     const root = currentRootPath || deps.getWorkspacePath();
     if (!root) return;
     await loadRoot(root, { preserveExpanded: true });
+  }
+
+  async function refreshIfIdle(): Promise<void> {
+    const root = currentRootPath;
+    const isBusy = () => inlineCreate !== null || inlineRenamePath !== null || !contextMenuEl.hidden;
+    if (!root || isBusy()) return;
+    const request = loadRequest;
+    const isStale = async (dir: string): Promise<boolean> => {
+      const entries = await deps.listDirectory(dir).catch(() => null);
+      return JSON.stringify(entries) !== JSON.stringify(dirChildrenCache.get(dir) ?? null);
+    };
+    const changed = await Promise.all([root, ...expandedDirs].map(isStale));
+    if (!changed.includes(true) || request !== loadRequest || isBusy()) return;
+    // フォルダごとなくなっているときは、開いているファイルの確認や、再読み込みの操作で知らせる
+    await refresh().catch(() => {});
   }
 
   async function setActiveFile(
@@ -1629,6 +1735,8 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
   async function startNewFile(parentDir?: string): Promise<void> {
     const targetDir = resolveTargetDir(parentDir);
     if (!targetDir) return;
+    // 入力欄と作ったものが、絞り込みで隠れないようにする
+    if (filterQuery) setFilter("");
     inlineRenamePath = null;
     closeContextMenu();
 
@@ -1642,6 +1750,8 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
   async function startNewFolder(parentDir?: string): Promise<void> {
     const targetDir = resolveTargetDir(parentDir);
     if (!targetDir) return;
+    // 入力欄と作ったものが、絞り込みで隠れないようにする
+    if (filterQuery) setFilter("");
     inlineRenamePath = null;
     closeContextMenu();
 
@@ -1670,8 +1780,15 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
     closeContextMenu();
     const relLabel = getRelativePath(currentRootPath, entry.path);
+    const rowIndex = getVisibleRows().findIndex((row) => row.dataset.path === entry.path);
     const deleted = await deps.onDeleteEntry(entry.path, relLabel, entry.is_dir);
-    if (!deleted) return;
+    // 確認の後、続けてキーボードで操作できるようにする
+    if (document.activeElement === document.body || treeEl.contains(document.activeElement)) treeEl.focus();
+    if (!deleted) {
+      // 他のアプリで先に削除されていれば、一覧から消す
+      await refreshIfIdle();
+      return;
+    }
 
     if (entry.is_dir) {
       const targetNorm = normalizeSlash(entry.path);
@@ -1705,6 +1822,11 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     }
     rebuildEntryIndex();
     renderTree();
+    if (!selectedPath && rowIndex >= 0) {
+      const rows = getVisibleRows();
+      selectedPath = rows[Math.min(rowIndex, rows.length - 1)]?.dataset.path ?? null;
+      updateSelectionAndActiveClasses();
+    }
   }
 
   function setFilter(query: string): void {
@@ -1748,6 +1870,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
   return {
     loadRoot,
     refresh,
+    refreshIfIdle,
     setActiveFile,
     collapseAll,
     startNewFile,
