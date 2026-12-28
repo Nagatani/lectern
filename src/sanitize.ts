@@ -41,6 +41,32 @@ if (DOMPurify.isSupported) {
   });
 }
 
+/** Attributes holding text of the lecture, which may legitimately contain `]>` or `</script>`. */
+const TEXT_ATTRS = ["data-speaker-note", "alt", "title"];
+/** Private-use characters standing for `<` and `>` while DOMPurify inspects those attributes. */
+const MASKED: Record<string, string> = { "<": "\uF8F1", ">": "\uF8F2" };
+const UNMASKED: Record<string, string> = { "\uF8F1": "<", "\uF8F2": ">" };
+
+if (DOMPurify.isSupported) {
+  DOMPurify.addHook("uponSanitizeAttribute", (_node, data) => {
+    if (TEXT_ATTRS.includes(data.attrName)) data.attrValue = data.attrValue.replace(/[<>]/g, (c) => MASKED[c]);
+  });
+}
+
+/**
+ * Puts compiled lecture HTML into `container`, sanitized. Text attributes that DOMPurify would drop
+ * because of their characters are restored through the DOM, where they cannot turn into markup.
+ */
+export function setLectureHtml(container: HTMLElement, html: string): void {
+  container.innerHTML = sanitizePreviewHtml(html);
+  for (const attr of TEXT_ATTRS) {
+    for (const el of container.querySelectorAll(`[${attr}]`)) {
+      const value = el.getAttribute(attr) ?? "";
+      if (/[\uF8F1\uF8F2]/.test(value)) el.setAttribute(attr, value.replace(/[\uF8F1\uF8F2]/g, (c) => UNMASKED[c]));
+    }
+  }
+}
+
 /**
  * Sanitizes compiled lecture HTML before it is inserted into the preview DOM.
  *

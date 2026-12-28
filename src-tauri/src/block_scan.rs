@@ -1,7 +1,7 @@
 //! Markdown を行単位で走査し、各行がコード・HTML コメント・数式ブロックの内側かどうかを判定する。
 //!
 //! スライドの分割やディレクティブの取り出しなど、Markdown パーサーへ渡す前の処理で使う。
-//! `src/outline-and-sync.ts` にも同じ規則の実装があり、カーソル位置とスライド番号の対応に使っている。
+//! `src/block-scan.ts` にも同じ規則の実装があり、カーソル位置とスライド番号の対応に使っている。
 //! 規則を変えるときは両方を直すこと。
 
 use std::ops::Range;
@@ -10,7 +10,7 @@ use std::ops::Range;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LineKind {
     Text,
-    /// コードフェンス（開始・終了行を含む）
+    /// コードフェンス（開始・終了行を含む）、字下げのコード、`<pre>` などの中
     Code,
     /// 前の行から続く HTML コメントの内側
     Comment,
@@ -124,6 +124,98 @@ impl FenceTracker {
     }
 }
 
+/// 中身を Markdown として解釈しない要素（`<pre>` など）
+const RAW_TAGS: [&str; 4] = ["pre", "script", "style", "textarea"];
+/// 段落の途中でも HTML ブロックを始める要素（CommonMark の type 6）
+const HTML_BLOCK_TAGS: &str =
+    " address article aside base basefont blockquote body caption center \
+    col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame \
+    frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav \
+    noframes ol optgroup option p param search section summary table tbody td tfoot th thead title \
+    tr track ul ";
+
+/// 行頭の HTML タグの (閉じタグか, 小文字の要素名)
+fn leading_tag(body: &str) -> Option<(bool, String)> {
+    let rest = body.strip_prefix('<')?;
+    let (closing, rest) = rest.strip_prefix('/').map_or((false, rest), |r| (true, r));
+    let len = rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    let ends = rest[len..].is_empty() || rest[len..].starts_with([' ', '\t', '>', '/']);
+    (len > 0 && ends && rest.as_bytes()[0].is_ascii_alphabetic())
+        .then(|| (closing, rest[..len].to_ascii_lowercase()))
+}
+
+/// 字下げのコードと HTML ブロックを、前の行までの流れから判定する
+#[derive(Default)]
+struct FlowTracker {
+    /// 開いているリスト項目の、本文が始まる桁
+    list_indents: Vec<usize>,
+    in_paragraph: bool,
+    after_blank: bool,
+    in_html: bool,
+}
+
+impl FlowTracker {
+    /// 字下げのコードの行か。`next` より先に、通常の文の行に対して呼ぶ
+    fn is_indented_code(&mut self, line: &str) -> bool {
+        let (indent, body) = split_indent(line);
+        if body.trim_end().is_empty() || self.in_html {
+            return false;
+        }
+        if self.after_blank {
+            while self.list_indents.last().is_some_and(|&i| i > indent) {
+                self.list_indents.pop();
+            }
+        }
+        let base = self.list_indents.last().copied().unwrap_or(0);
+        !self.in_paragraph && indent >= base + 4
+    }
+
+    /// 通常の文の行を読み進める
+    fn next(&mut self, line: &str) {
+        let (indent, body) = split_indent(line);
+        let body = body.trim_end();
+        self.after_blank = body.is_empty();
+        if body.is_empty() {
+            self.in_paragraph = false;
+            self.in_html = false;
+            return;
+        }
+        if self.in_html {
+            return;
+        }
+        if list_marker_len(body).is_some() {
+            while self.list_indents.last().is_some_and(|&i| i > indent) {
+                self.list_indents.pop();
+            }
+            self.list_indents.push(strip_containers(line).0.indent);
+        }
+        if let Some((_, tag)) = leading_tag(body) {
+            let is_block = HTML_BLOCK_TAGS.contains(&format!(" {tag} "));
+            let is_lone_tag =
+                body.ends_with('>') && body.matches('<').count() == 1 && !self.in_paragraph;
+            if is_block || is_lone_tag {
+                self.in_html = true;
+                self.in_paragraph = false;
+                return;
+            }
+        }
+        let hashes = body.bytes().take_while(|&b| b == b'#').count();
+        let is_heading = (1..=6).contains(&hashes)
+            && (body.len() == hashes || body[hashes..].starts_with([' ', '\t']));
+        let is_rule = body.len() >= 3
+            && ["-", "*", "_", "="]
+                .iter()
+                .any(|c| body.replace([' ', '\t'], "").replace(c, "").is_empty());
+        self.in_paragraph = !(is_heading || is_rule || body.starts_with("<!--"));
+    }
+
+    /// コードや数式など、段落の続かない行を読み飛ばす
+    fn skip(&mut self) {
+        self.in_paragraph = false;
+        self.after_blank = false;
+    }
+}
+
 /// HTML コメント 1 つ分の範囲（バイト位置）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CommentSpan {
@@ -136,6 +228,8 @@ pub(crate) struct CommentSpan {
 pub(crate) struct BlockScan {
     /// `markdown.split('\n')` の各行に対応する
     pub kinds: Vec<LineKind>,
+    /// 各行が HTML ブロックの中にあるか（中の Markdown は解釈されない）
+    pub in_html: Vec<bool>,
     /// コード・数式の外にある HTML コメント。閉じていないものは文書の終わりまでとする
     pub comments: Vec<CommentSpan>,
 }
@@ -195,11 +289,24 @@ fn math_block_end(lines: &[&str], start: usize) -> Option<usize> {
     None
 }
 
+/// `<pre>` などで始まる行から、閉じタグのある行まで。閉じていなければ（入力の途中など）`None`
+fn raw_block_end(lines: &[&str], start: usize) -> Option<usize> {
+    let (closing, tag) = leading_tag(lines[start].trim_start())?;
+    if closing || !RAW_TAGS.contains(&tag.as_str()) {
+        return None;
+    }
+    let close = format!("</{tag}");
+    (start..lines.len()).find(|&i| lines[i].to_ascii_lowercase().contains(&close))
+}
+
 pub(crate) fn scan_blocks(markdown: &str) -> BlockScan {
     let lines: Vec<&str> = markdown.split('\n').collect();
     let mut kinds = Vec::with_capacity(lines.len());
     let mut comments = Vec::new();
+    let mut in_html = Vec::with_capacity(lines.len());
     let mut fence = FenceTracker::default();
+    let mut flow = FlowTracker::default();
+    let mut raw_end: Option<usize> = None;
     let mut math_end: Option<usize> = None;
     let mut comment_start: Option<usize> = None;
     let mut unclosed_seen = false;
@@ -207,7 +314,9 @@ pub(crate) fn scan_blocks(markdown: &str) -> BlockScan {
 
     for (idx, line) in lines.iter().enumerate() {
         let mut from = 0;
+        in_html.push(flow.in_html);
         if let Some(start) = comment_start {
+            flow.skip();
             kinds.push(LineKind::Comment);
             let Some(close) = line.find("-->") else {
                 line_start += line.len() + 1;
@@ -223,16 +332,28 @@ pub(crate) fn scan_blocks(markdown: &str) -> BlockScan {
             kinds.push(LineKind::Math);
             line_start += line.len() + 1;
             continue;
-        } else if fence.process_line(line) {
+        } else if raw_end.is_some_and(|end| idx <= end)
+            || (fence.active.is_none() && flow.is_indented_code(line))
+            || fence.process_line(line)
+        {
+            flow.skip();
+            kinds.push(LineKind::Code);
+            line_start += line.len() + 1;
+            continue;
+        } else if let Some(end) = raw_block_end(&lines, idx) {
+            raw_end = Some(end);
+            flow.skip();
             kinds.push(LineKind::Code);
             line_start += line.len() + 1;
             continue;
         } else if let Some(end) = math_block_end(&lines, idx) {
             math_end = Some(end);
+            flow.skip();
             kinds.push(LineKind::Math);
             line_start += line.len() + 1;
             continue;
         } else {
+            flow.next(line);
             kinds.push(LineKind::Text);
         }
 
@@ -262,28 +383,47 @@ pub(crate) fn scan_blocks(markdown: &str) -> BlockScan {
         line_start += line.len() + 1;
     }
 
-    BlockScan { kinds, comments }
+    BlockScan {
+        kinds,
+        in_html,
+        comments,
+    }
 }
 
 /// 数式ブロックを置き換えたコードフェンスの言語名
 pub(crate) const MATH_FENCE_LANG: &str = "lectern-math-display";
 
 /// `$$` だけの行で囲まれた数式をコードフェンスに置き換える。
-/// 数式の中の `- b` や `=` だけの行、空行が、リスト・見出し・段落の区切りと解釈されるのを防ぐ
-pub(crate) fn math_blocks_to_fences(markdown: &str) -> String {
+/// 数式の中の `- b` や `=` だけの行、空行が、リスト・見出し・段落の区切りと解釈されるのを防ぐ。
+/// Markdown として解釈されない HTML ブロックの中では、`html` で数式の HTML にする
+pub(crate) fn math_blocks_to_fences(markdown: &str, html: impl Fn(&str) -> String) -> String {
     if !markdown.contains("$$") {
         return markdown.to_string();
     }
     const FENCE: &str = "~~~~~~~~~~~~";
     let scan = scan_blocks(markdown);
     let mut opened = false;
+    let mut html_math: Option<Vec<&str>> = None;
     let mut out: Vec<String> = Vec::with_capacity(scan.kinds.len());
-    for (line, kind) in markdown.split('\n').zip(&scan.kinds) {
-        let prefix = (*kind == LineKind::Math)
+    for (idx, line) in markdown.split('\n').enumerate() {
+        let prefix = (scan.kinds[idx] == LineKind::Math)
             .then(|| line.trim_end().strip_suffix("$$"))
             .flatten()
             .filter(|_| strip_containers(line).1.trim_end() == "$$");
+        if let Some(mut tex) = html_math.take() {
+            if prefix.is_some() {
+                out.push(html(&tex.join("\n")));
+            } else {
+                tex.push(line);
+                html_math = Some(tex);
+            }
+            continue;
+        }
         match prefix {
+            Some(_) if !opened && scan.in_html[idx] => {
+                html_math = Some(Vec::new());
+                continue;
+            }
             Some(prefix) if opened => out.push(format!("{prefix}{FENCE}")),
             Some(prefix) => out.push(format!("{prefix}{FENCE} {MATH_FENCE_LANG}")),
             None => {
@@ -342,8 +482,32 @@ mod tests {
         assert_eq!(kinds("$$\na\n- b\n\n$$\nx"), "MMMMMT");
         assert_eq!(kinds("$$\na\n---\nb\n$$"), "TTTTT");
         assert_eq!(
-            math_blocks_to_fences("1. $$\n   a\n   $$\n"),
+            math_blocks_to_fences("1. $$\n   a\n   $$\n", str::to_string),
             "1. ~~~~~~~~~~~~ lectern-math-display\n   a\n   ~~~~~~~~~~~~\n"
         );
+    }
+
+    #[test]
+    fn math_inside_html_becomes_one_line_and_code_is_left_alone() {
+        let html = |tex: &str| format!("[{}]", tex.replace('\n', "|"));
+        assert_eq!(
+            math_blocks_to_fences("<div>\n$$\na\n\nb\n$$\n</div>", html),
+            "<div>\n[a||b]\n</div>"
+        );
+        let code = "x\n\n    $$\n    a\n    $$";
+        assert_eq!(math_blocks_to_fences(code, html), code);
+    }
+
+    #[test]
+    fn indented_code_and_raw_html_are_code() {
+        assert_eq!(kinds("a\n\n    b\n    ---\n\n    c\nd"), "TTCCTCT");
+        assert_eq!(kinds("a\n    ---"), "TT");
+        assert_eq!(kinds("# a\n    b"), "TC");
+        assert_eq!(kinds("- a\n\n    b\n\n      c\n\nd\n\n    e"), "TTTTCTTTC");
+        assert_eq!(kinds("- a\n    - b\n        - c\n\n          d"), "TTTTT");
+        assert_eq!(kinds("<div>\n    <p>\n    ---\n</div>"), "TTTT");
+        assert_eq!(kinds("<pre>\na\n\n---\n</pre>\n---"), "CCCCCT");
+        assert_eq!(kinds("<pre>\n---\nx"), "TTT");
+        assert_eq!(kinds("<presenter>\n---\n</pre>"), "TTT");
     }
 }

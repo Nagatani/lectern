@@ -14,8 +14,8 @@ use crate::markdown::{MarkdownRenderer, RenderOptions};
 use crate::sanitize::{css_for_style_element, sanitize_body_html};
 use crate::slide_layout::{
     background_section_attrs, column_template, cover_background, cover_color_attrs, cover_variant,
-    extract_background, extract_directives, render_background, render_cover_body, split_columns,
-    CoverOptions, CoverText, DirectiveState, SlideDirectives,
+    extract_background, extract_directives, is_directive_comment, render_background,
+    render_cover_body, split_columns, CoverOptions, CoverText, DirectiveState, SlideDirectives,
 };
 use crate::themes::{code_theme_for_theme, code_theme_from_css, CodeTheme};
 
@@ -24,7 +24,7 @@ const INLINED_KATEX_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/katex_st
 
 /// syntect の構文定義・配色テーマは読み込みに数十 ms かかるため、プロセス内で 1 回だけ初期化して使い回す
 /// （プレビューは入力のたびに再コンパイルされるので、毎回ロードすると体感速度に直結する）
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompileResult {
@@ -384,21 +384,24 @@ pub fn compile_lecture_markdown_with_image_mode(
             let (clean_slide_md, speaker_note) = extract_speaker_notes(slide_md);
             let (clean_slide_md, directives) =
                 extract_directives(&clean_slide_md, &mut directive_state);
-            let (clean_slide_md, background) = extract_background(&clean_slide_md);
+            let (clean_slide_md, background) = extract_background(&clean_slide_md, |label| {
+                renderer.link_dest(label).map(str::to_string)
+            });
 
             let slide_inner = match split_columns(&clean_slide_md) {
                 Some((header_md, columns)) => {
-                    let mut html = renderer.render(&header_md);
+                    let mut html = renderer.render_part(&header_md);
                     html.push_str(&format!(
                         r#"<div class="slide-columns" style="grid-template-columns:{}">"#,
                         column_template(columns.len(), &directives.columns)
                     ));
                     for column_md in &columns {
                         html.push_str(r#"<div class="slide-column">"#);
-                        html.push_str(&renderer.render(column_md));
+                        html.push_str(&renderer.render_part(column_md));
                         html.push_str("</div>");
                     }
                     html.push_str("</div>");
+                    html.push_str(&renderer.take_footnotes());
                     html
                 }
                 None => renderer.render(&clean_slide_md),
@@ -722,30 +725,56 @@ fn fold_block_lines(lines: &[&str]) -> String {
     out
 }
 
-/// 独立した `---` 行でスライドを分割する（コード・HTML コメント・数式の中は除く）
+/// 独立した `---` 行でスライドを分割する（コード・HTML コメント・数式の中は除く）。
+/// 中身のないものと、コメントで囲んで隠したものは数えない
 fn split_slides(markdown: &str) -> Vec<String> {
     let mut slides = Vec::new();
     let mut current = String::new();
+    // コード・数式の行は、コメントを含んでいても中身とみなす
+    let mut has_block = false;
     let kinds = scan_blocks(markdown).kinds;
 
     for (line, kind) in markdown.lines().zip(kinds) {
         if kind == LineKind::Text && line.trim() == "---" {
-            if !current.trim().is_empty() {
-                slides.push(current.clone());
-                current.clear();
+            if has_block || has_slide_content(&current) {
+                slides.push(std::mem::take(&mut current));
             }
+            current.clear();
+            has_block = false;
             continue;
         }
-
+        has_block |= matches!(kind, LineKind::Code | LineKind::Math);
         current.push_str(line);
         current.push('\n');
     }
 
-    if !current.trim().is_empty() || slides.is_empty() {
+    if has_block || has_slide_content(&current) || slides.is_empty() {
         slides.push(current);
     }
 
     slides
+}
+
+/// 表示する文字か、ノート・ディレクティブなど意味のあるコメントが含まれるか
+fn has_slide_content(slide: &str) -> bool {
+    let mut rest = slide;
+    while let Some(open) = rest.find("<!--") {
+        let Some(len) = rest[open + 4..].find("-->") else {
+            break;
+        };
+        let body = &rest[open + 4..open + 4 + len];
+        if !rest[..open].trim().is_empty() || is_meaningful_comment(body) {
+            return true;
+        }
+        rest = &rest[open + 4 + len + 3..];
+    }
+    !rest.trim().is_empty()
+}
+
+fn is_meaningful_comment(body: &str) -> bool {
+    speaker_note_text(body).is_some()
+        || is_directive_comment(body)
+        || matches!(body.trim().to_ascii_lowercase().as_str(), "column" | "col")
 }
 
 /// スピーカーノートのコメント (`note: ...` / `notes: ...`、大文字小文字不問) なら、ノートの本文を返す
@@ -2168,5 +2197,64 @@ title: 発表者ビューテスト
         assert!(
             html.contains("--cover-overlay:#102040;--cover-color:#ffffff;--cover-accent:#fbbf24;")
         );
+    }
+
+    #[test]
+    fn commented_out_slides_are_dropped_and_footnotes_span_columns() {
+        let md = "# A\n\n左[^1]\n\n<!-- column -->\n\n右[^2]\n\n[^1]: 左の注\n[^2]: 右の注\n\n---\n\n<!--\n# x\n-->\n\n---\n\n<!-- note: a[i]>0 -->";
+        let res = compile_lecture_markdown(md, "slide");
+        assert_eq!(res.slide_count, 2);
+        assert_eq!(res.html.matches("class=\"footnotes\"").count(), 1);
+        assert!(res.html.contains("aria-label=\"脚注 2\">2</a>"));
+        let columns_end = res.html.find("</div></div>").unwrap();
+        assert!(res.html.find("class=\"footnotes\"").unwrap() > columns_end);
+    }
+
+    #[test]
+    fn background_images_accept_references_and_any_title_quotes() {
+        let md = "![bg][photo]\n\n![bg left:30%](a.png 'title')\n\n本文\n\n[photo]: b.png\n";
+        let html = compile_lecture_markdown(md, "slide").html;
+        assert_eq!(html.matches("slide-bg-img").count(), 2);
+        assert!(html.contains("--bg-split-ratio:0.3;"));
+        assert!(!html.contains("![bg]"));
+    }
+
+    #[test]
+    fn common_languages_are_highlighted() {
+        for lang in [
+            "typescript",
+            "tsx",
+            "jsx",
+            "kotlin",
+            "swift",
+            "toml",
+            "dockerfile",
+            "csharp",
+            "cs",
+            "julia",
+            "shell",
+            "sh",
+            "bash",
+            "powershell",
+            "scss",
+            "cmake",
+            "verilog",
+            "fortran",
+            "dart",
+            "elixir",
+            "ini",
+            "nginx",
+            "graphql",
+            "rust",
+            "python",
+            "js",
+            "c++",
+            "r",
+        ] {
+            assert!(
+                crate::markdown::find_syntax(&SYNTAX_SET, lang).is_some(),
+                "{lang}"
+            );
+        }
     }
 }

@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import { scanLineKinds } from "./block-scan.ts";
+import { hasSlideContent, HTML_BLOCK_TAG_RE, scanLineKinds } from "./block-scan.ts";
 import { yamlScalar } from "./render-mode.ts";
 
 // Load component styles only in browser/Vite environments so pure helpers
@@ -186,6 +186,13 @@ const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-+)[ \t]*$/;
 /** Lines that cannot be part of the paragraph above a Setext underline. */
 const NOT_PARAGRAPH_RE = /^\s*$|^ {0,3}(?:#{1,6}(?:\s|$)|>|[-*+]\s|\d{1,9}[.)]\s|<|(?:[-*_][ \t]*){3,}$)|^(?: {4}|\t)|^\s*\|/;
 
+/** Lines that end the paragraph above them. */
+const INTERRUPTS_PARAGRAPH_RE = /^ {0,3}(?:>|[-*+][ \t]+\S|1[.)][ \t]+\S|<!--|<(?:pre|script|style|textarea)\b)/i;
+
+function interruptsParagraph(line: string): boolean {
+  return INTERRUPTS_PARAGRAPH_RE.test(line) || HTML_BLOCK_TAG_RE.test(line.replace(/^ {0,3}/, ""));
+}
+
 /** Removes comments and tags, repeating so that the remains cannot join into a new tag. */
 function removeHtmlTags(text: string): string {
   let current = text;
@@ -259,7 +266,8 @@ export function extractMarkdownHeadings(
       // Strip optional CommonMark closing `#` sequence preceded by space/tab
       push(atx[1].length, (atx[2] ?? "").replace(/(^|[ \t]+)#+[ \t]*$/, ""), entry);
     }
-    if (atx || (paragraphStart < 0 && NOT_PARAGRAPH_RE.test(entry.text)) || !entry.text.trim()) {
+    const endsParagraph = paragraphStart < 0 ? NOT_PARAGRAPH_RE.test(entry.text) : interruptsParagraph(entry.text);
+    if (atx || endsParagraph || !entry.text.trim()) {
       paragraphStart = -1;
     } else if (paragraphStart < 0) {
       paragraphStart = i;
@@ -304,14 +312,20 @@ const FRONTMATTER_HEADER_KEYS = new Set([
  * cover-slide field (matching `build_doc_header_html` in `converter.rs`).
  */
 function frontmatterHasVisibleHeader(lines: Array<{ text: string }>, fmEnd: number): boolean {
-  if (fmEnd <= 0) return false;
   for (let i = 1; i < fmEnd; i += 1) {
-    const colonIdx = lines[i].text.indexOf(":");
-    if (colonIdx < 0) continue;
-    const key = lines[i].text.slice(0, colonIdx).trim().toLowerCase();
-    const val = yamlScalar(lines[i].text.slice(colonIdx + 1));
-    if (FRONTMATTER_HEADER_KEYS.has(key) && val.length > 0) {
-      return true;
+    const line = lines[i].text;
+    const colonIdx = line.indexOf(":");
+    // Indented lines belong to nested values, which are not shown on the cover
+    if (colonIdx < 0 || /^[ \t]/.test(line)) continue;
+    if (!FRONTMATTER_HEADER_KEYS.has(line.slice(0, colonIdx).trim().toLowerCase())) continue;
+    const raw = line.slice(colonIdx + 1).trim();
+    if (!/^[|>][-+]?$/.test(raw)) {
+      if (yamlScalar(raw).length > 0) return true;
+      continue;
+    }
+    // Block scalar: the value is the indented text that follows
+    for (let j = i + 1; j < fmEnd && /^(?:[ \t]|\s*$)/.test(lines[j].text); j += 1) {
+      if (lines[j].text.trim()) return true;
     }
   }
   return false;
@@ -339,7 +353,12 @@ export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): n
   const kinds = scanLineKinds(lines.slice(startIdx).map((l) => l.text));
 
   let currentSlideIndex = baseOffset;
-  let currentHasContent = false;
+  let slideStart = startIdx;
+  const hasContentUntil = (end: number): boolean =>
+    hasSlideContent(
+      lines.slice(slideStart, end).map((l) => l.text),
+      kinds.slice(slideStart - startIdx, end - startIdx)
+    );
   let cursorSlideIndex: number | null = null;
 
   for (let i = startIdx; i < lines.length; i += 1) {
@@ -351,20 +370,13 @@ export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): n
     }
 
     if (isSeparator) {
-      if (currentHasContent) {
-        currentSlideIndex += 1;
-        currentHasContent = false;
-      }
-      continue;
-    }
-
-    if (entry.text.trim().length > 0) {
-      currentHasContent = true;
+      if (hasContentUntil(i)) currentSlideIndex += 1;
+      slideStart = i + 1;
     }
   }
 
   const bodySlides =
-    currentHasContent || currentSlideIndex === baseOffset
+    hasContentUntil(lines.length) || currentSlideIndex === baseOffset
       ? currentSlideIndex - baseOffset + 1
       : currentSlideIndex - baseOffset;
   const totalSlides = Math.max(1, baseOffset + bodySlides);

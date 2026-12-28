@@ -1,6 +1,6 @@
 /**
  * Line-level Markdown scanner mirroring `src-tauri/src/block_scan.rs`: tells whether each line is
- * inside a code fence, an HTML comment or a `$$` block, so that the slide under the cursor and the
+ * inside code (fenced, indented or `<pre>`-like), an HTML comment or a `$$` block, so that the slide under the cursor and the
  * outline agree with the converter. Keep both implementations in step.
  */
 
@@ -72,6 +72,10 @@ function runLength(s: string, at: number): number {
 class FenceTracker {
   private active: { char: string; len: number; container: Container } | null = null;
 
+  get isOpen(): boolean {
+    return this.active !== null;
+  }
+
   /** Returns true when the line belongs to a fenced code block (opening and closing lines included). */
   processLine(line: string): boolean {
     if (this.active) {
@@ -92,6 +96,72 @@ class FenceTracker {
     this.active = { char, len, container };
     return true;
   }
+}
+
+/** Elements whose content is not Markdown. */
+const RAW_TAG_RE = /^\s*<(pre|script|style|textarea)(?=[ \t>/]|$)/i;
+/** Elements that start an HTML block even in the middle of a paragraph (CommonMark type 6). */
+export const HTML_BLOCK_TAG_RE =
+  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>/]|$)/i;
+const LONE_TAG_RE = /^<\/?[a-z][a-z0-9]*(?=[ \t>/])[^<]*>$/i;
+
+/** Recognizes indented code and HTML blocks from the flow of the preceding lines. */
+class FlowTracker {
+  /** Content columns of the open list items. */
+  private listIndents: number[] = [];
+  private inParagraph = false;
+  private afterBlank = false;
+  private inHtml = false;
+
+  private closeListsBeyond(indent: number): void {
+    while ((this.listIndents.at(-1) ?? 0) > indent) this.listIndents.pop();
+  }
+
+  /** Whether an ordinary line is indented code. Call before `next`. */
+  isIndentedCode(line: string): boolean {
+    const [indent, body] = splitIndent(line);
+    if (body.trimEnd() === "" || this.inHtml) return false;
+    if (this.afterBlank) this.closeListsBeyond(indent);
+    return !this.inParagraph && indent >= (this.listIndents.at(-1) ?? 0) + 4;
+  }
+
+  next(line: string): void {
+    const [indent, rest] = splitIndent(line);
+    const body = rest.trimEnd();
+    this.afterBlank = body === "";
+    if (body === "") {
+      this.inParagraph = false;
+      this.inHtml = false;
+      return;
+    }
+    if (this.inHtml) return;
+    if (LIST_MARKER_RE.test(body)) {
+      this.closeListsBeyond(indent);
+      this.listIndents.push(stripContainers(line)[0].indent);
+    }
+    if (HTML_BLOCK_TAG_RE.test(body) || (!this.inParagraph && LONE_TAG_RE.test(body))) {
+      this.inHtml = true;
+      this.inParagraph = false;
+      return;
+    }
+    this.inParagraph = !/^(?:#{1,6}(?:[ \t]|$)|([-*_=])(?:[ \t]*\1){2,}$|<!--)/.test(body);
+  }
+
+  /** Passes a line of code, math and so on, after which no paragraph continues. */
+  skip(): void {
+    this.inParagraph = false;
+    this.afterBlank = false;
+  }
+}
+
+/** Last line of the element starting at `start` whose content is raw text, or -1 while it is unclosed. */
+function rawBlockEnd(lines: readonly string[], start: number): number {
+  const tag = RAW_TAG_RE.exec(lines[start])?.[1].toLowerCase();
+  if (!tag) return -1;
+  for (let i = start; i < lines.length; i++) {
+    if (lines[i].toLowerCase().includes(`</${tag}`)) return i;
+  }
+  return -1;
 }
 
 /** Index of the first `<!--` at or after `from` that is not inside inline code, or -1. */
@@ -138,6 +208,8 @@ function mathBlockEnd(lines: readonly string[], start: number): number {
 export function scanLineKinds(lines: readonly string[]): LineKind[] {
   const kinds: LineKind[] = [];
   const fence = new FenceTracker();
+  const flow = new FlowTracker();
+  let rawEnd = -1;
   let lastCommentClose = -1;
   lines.forEach((line, i) => {
     if (line.includes("-->")) lastCommentClose = i;
@@ -149,6 +221,7 @@ export function scanLineKinds(lines: readonly string[]): LineKind[] {
     let from = 0;
     if (inComment) {
       kinds.push("comment");
+      flow.skip();
       const close = line.indexOf("-->");
       if (close < 0) return;
       inComment = false;
@@ -156,13 +229,20 @@ export function scanLineKinds(lines: readonly string[]): LineKind[] {
     } else if (i <= mathEnd) {
       kinds.push("math");
       return;
-    } else if (fence.processLine(line)) {
+    } else if (i <= rawEnd || (!fence.isOpen && flow.isIndentedCode(line)) || fence.processLine(line)) {
+      flow.skip();
+      kinds.push("code");
+      return;
+    } else if ((rawEnd = rawBlockEnd(lines, i)) >= 0) {
+      flow.skip();
       kinds.push("code");
       return;
     } else if ((mathEnd = mathBlockEnd(lines, i)) >= 0) {
+      flow.skip();
       kinds.push("math");
       return;
     } else {
+      flow.next(line);
       kinds.push("text");
     }
 
@@ -179,4 +259,24 @@ export function scanLineKinds(lines: readonly string[]): LineKind[] {
     }
   });
   return kinds;
+}
+
+const DIRECTIVE_LINE_RE = /^_?(?:layout|columns|class|backgroundColor|color|paginate|footer)\s*:/;
+
+/** Whether a comment is a note, a directive or a separator rather than hidden content. */
+function isMeaningfulComment(body: string): boolean {
+  if (/^\s*notes?\s*:/i.test(body) || /^\s*(?:column|col|pagebreak|page-break)\s*$/i.test(body)) return true;
+  const lines = body.split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && lines.every((l) => DIRECTIVE_LINE_RE.test(l));
+}
+
+/** Whether a slide shows anything, or was only commented out (`has_slide_content` in converter.rs). */
+export function hasSlideContent(lines: readonly string[], kinds: readonly LineKind[]): boolean {
+  if (kinds.some((kind) => kind === "code" || kind === "math")) return true;
+  let hasMeaningfulComment = false;
+  const rest = lines.join("\n").replace(/<!--([^]*?)-->/g, (_whole, body: string) => {
+    hasMeaningfulComment ||= isMeaningfulComment(body);
+    return "";
+  });
+  return hasMeaningfulComment || rest.trim() !== "";
 }

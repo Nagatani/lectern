@@ -88,7 +88,7 @@ import {
   type TextFormat,
 } from "./file-sync";
 import { renderMathAndDiagrams } from "./preview-render";
-import { sanitizePreviewHtml } from "./sanitize";
+import { setLectureHtml } from "./sanitize";
 import { restoreLectureStyles, scopeLectureStyles } from "./style-scope";
 import { interceptLinkClicks, type LinkTarget } from "./link-navigation";
 import { extractUpdaterNotes } from "./updater-notes";
@@ -1061,16 +1061,26 @@ async function compileCurrentMarkdown(): Promise<void> {
       }
 
       applyLectureThemeToPreview(themeId);
-      elPreviewContent.innerHTML = sanitizePreviewHtml(res.html);
+      // 1 枚に収まらないスライドは内側でスクロールするので、作り直した後に位置を戻す
+      const scrolled = Array.from(elPreviewContent.querySelectorAll(".lecture-slide"), (el) => el.scrollTop);
+      const restoreSlideScroll = () => {
+        elPreviewContent.querySelectorAll(".lecture-slide").forEach((el, i) => {
+          if (scrolled[i]) el.scrollTop = scrolled[i];
+        });
+      };
+      setLectureHtml(elPreviewContent, res.html);
       scopeLectureStyles(elPreviewContent);
       markMissingImages(elPreviewContent, res.missing_images ?? []);
       updateMissingImagesIndicator(res.missing_images ?? []);
       elCompileTime.textContent = `レンダリング: ${res.elapsed_ms} ms`;
+      updateSlideVisibility({ scroll: false });
+      restoreSlideScroll();
 
       await renderMathAndDiagrams(elPreviewContent, () => gen !== compileGeneration);
       if (gen !== compileGeneration) return;
 
-      updateSlideVisibility();
+      updateSlideVisibility({ scroll: false });
+      restoreSlideScroll();
     } catch (err) {
       if (gen !== compileGeneration) return;
       console.error("Compile error:", err);
@@ -1097,7 +1107,8 @@ function updateSlideScale(): void {
 }
 new ResizeObserver(updateSlideScale).observe(elPreviewViewport);
 
-function updateSlideVisibility(): void {
+/** 選んでいるスライドを表示に反映する。一覧表示では、印を付けて見える位置までスクロールする */
+function updateSlideVisibility(opts: { scroll?: boolean } = {}): void {
   if (state.mode !== "slide") {
     elSlideNav.hidden = true;
     return;
@@ -1108,16 +1119,13 @@ function updateSlideVisibility(): void {
 
   const slides = elPreviewContent.querySelectorAll<HTMLElement>(".lecture-slide");
   slides.forEach((slideEl, idx) => {
-    if (state.slideSingleView) {
-      if (idx === state.currentSlideIndex) {
-        slideEl.classList.remove("hidden-slide");
-      } else {
-        slideEl.classList.add("hidden-slide");
-      }
-    } else {
-      slideEl.classList.remove("hidden-slide");
-    }
+    const isCurrent = idx === state.currentSlideIndex;
+    slideEl.classList.toggle("hidden-slide", state.slideSingleView && !isCurrent);
+    slideEl.classList.toggle("is-current-slide", !state.slideSingleView && isCurrent);
   });
+  if (!state.slideSingleView && opts.scroll !== false) {
+    slides[state.currentSlideIndex]?.scrollIntoView({ block: "nearest" });
+  }
 }
 
 /** 表示中のタブの識別子（保存済みなら正規化したパス）。タブがなければ空文字 */
@@ -2356,7 +2364,7 @@ function getFullyRenderedPreviewHtml(): string {
   // プレビュー専用の「画像が見つかりません」表示は出力に含めない
   clone.querySelectorAll(".preview-missing-image-note").forEach((n) => n.remove());
   clone.querySelectorAll("img.preview-missing-image").forEach((img) => img.classList.remove("preview-missing-image"));
-  clone.querySelectorAll(".lecture-slide").forEach((s) => s.classList.remove("hidden-slide"));
+  clone.querySelectorAll(".lecture-slide").forEach((s) => s.classList.remove("hidden-slide", "is-current-slide"));
   return clone.innerHTML;
 }
 
@@ -2584,7 +2592,7 @@ async function exportFileForBatch(
     workspacePath: state.workspacePath || null,
   });
   const offscreen = document.createElement("div");
-  offscreen.innerHTML = sanitizePreviewHtml(compiled.html);
+  setLectureHtml(offscreen, compiled.html);
   await renderMathAndDiagrams(offscreen);
 
   const outputPath = await invoke<string>("prepare_batch_output", {
@@ -2768,7 +2776,7 @@ async function getRenderedBodyHtml(mode: ExportMode): Promise<string> {
     workspacePath: state.workspacePath || null,
   });
   const offscreen = document.createElement("div");
-  offscreen.innerHTML = sanitizePreviewHtml(res.html);
+  setLectureHtml(offscreen, res.html);
   await renderMathAndDiagrams(offscreen);
   return offscreen.innerHTML;
 }

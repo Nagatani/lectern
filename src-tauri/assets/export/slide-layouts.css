@@ -151,10 +151,10 @@
   width: var(--bg-split, 50%);
 }
 .lecture-render-root .lecture-slide.lecture-slide.bg-split-left {
-  padding-left: calc(var(--bg-split, 50%) + 36px) !important;
+  padding-left: calc(1120px * var(--bg-split-ratio, 0.5) + 36px) !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide.bg-split-right {
-  padding-right: calc(var(--bg-split, 50%) + 36px) !important;
+  padding-right: calc(1120px * var(--bg-split-ratio, 0.5) + 36px) !important;
 }
 
 @media print {
@@ -184,11 +184,11 @@
   padding-right: 80px !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover="left"] {
-  padding-left: calc(var(--bg-split, 45%) + 56px) !important;
+  padding-left: calc(1120px * var(--bg-split-ratio, 0.45) + 56px) !important;
   padding-right: 56px !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover="right"] {
-  padding-right: calc(var(--bg-split, 45%) + 56px) !important;
+  padding-right: calc(1120px * var(--bg-split-ratio, 0.45) + 56px) !important;
   padding-left: 64px !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide .slide-footer {
