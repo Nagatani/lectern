@@ -273,10 +273,13 @@ function isMeaningfulComment(body: string): boolean {
 /** Whether a slide shows anything, or was only commented out (`has_slide_content` in converter.rs). */
 export function hasSlideContent(lines: readonly string[], kinds: readonly LineKind[]): boolean {
   if (kinds.some((kind) => kind === "code" || kind === "math")) return true;
-  let hasMeaningfulComment = false;
-  const rest = lines.join("\n").replace(/<!--([^]*?)-->/g, (_whole, body: string) => {
-    hasMeaningfulComment ||= isMeaningfulComment(body);
-    return "";
-  });
-  return hasMeaningfulComment || rest.trim() !== "";
+  const text = lines.join("\n");
+  let from = 0;
+  for (;;) {
+    const open = text.indexOf("<!--", from);
+    const close = open < 0 ? -1 : text.indexOf("-->", open + 4);
+    if (close < 0) return text.slice(from).trim() !== "";
+    if (text.slice(from, open).trim() !== "" || isMeaningfulComment(text.slice(open + 4, close))) return true;
+    from = close + 3;
+  }
 }
