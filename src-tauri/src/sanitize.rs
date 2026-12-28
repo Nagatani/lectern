@@ -23,6 +23,19 @@ const TAGS: &str = "\
     summary sup svg switch symbol table tbody td text textPath textarea tfoot th thead time \
     title tr track tspan tt u ul var video view wbr";
 
+/// DOMPurify の既定で使える MathML の要素
+const MATHML_TAGS: &str = "\
+    math menclose merror mfenced mfrac mglyph mi mlabeledtr mmultiscripts mn mo mover \
+    mpadded mphantom mprescripts mroot mrow ms mspace msqrt mstyle msub msubsup msup mtable mtd \
+    mtext mtr munder munderover";
+const MATHML_ATTRIBUTES: &str = "\
+    accent accentunder bevelled close columnalign columnlines columnspacing columnspan \
+    denomalign depth displaystyle encoding fence frame largeop length linethickness lquote \
+    lspace mathbackground mathcolor mathsize mathvariant maxsize minsize movablelimits \
+    notation numalign open rowalign rowlines rowspacing rspace rquote scriptlevel \
+    scriptminsize scriptsizemultiplier selection separator separators stretchy subscriptshift \
+    supscriptshift symmetric voffset";
+
 /// DOMPurify の既定で使える属性と、コードのコピーボタンが使う `command` / `commandfor`
 const ATTRIBUTES: &str = "\
     accent-height accept action align alignment-baseline alt amplitude ascent autocapitalize \
@@ -66,9 +79,18 @@ const NAMED_TAGS: [&str; 5] = ["button", "form", "img", "input", "select"];
 static SANITIZER: LazyLock<Builder<'static>> = LazyLock::new(|| {
     let mut builder = Builder::empty();
     builder
-        .tags(TAGS.split_whitespace().collect())
+        .tags(
+            TAGS.split_whitespace()
+                .chain(MATHML_TAGS.split_whitespace())
+                .collect(),
+        )
         .clean_content_tags(["script", "iframe", "object", "embed", "noscript"].into())
-        .generic_attributes(ATTRIBUTES.split_whitespace().collect())
+        .generic_attributes(
+            ATTRIBUTES
+                .split_whitespace()
+                .chain(MATHML_ATTRIBUTES.split_whitespace())
+                .collect(),
+        )
         .generic_attribute_prefixes(["data-", "aria-"].into())
         .url_schemes(["http", "https", "ftp", "ftps", "mailto", "tel", "data"].into())
         .url_relative(UrlRelative::PassThrough)

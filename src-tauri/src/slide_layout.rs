@@ -221,6 +221,10 @@ fn parse_directive_comment(body: &str) -> Option<Vec<(DirectiveKey, bool, String
     (!items.is_empty()).then_some(items)
 }
 
+pub(crate) fn is_directive_comment(body: &str) -> bool {
+    parse_directive_comment(body).is_some()
+}
+
 /// スライドの Markdown からディレクティブのコメント（コードフェンス外・行全体がコメントのもの）を取り除き、
 /// そのスライドに適用するディレクティブを返す。引き継ぐ指定は `state` に反映する。
 pub(crate) fn extract_directives(
@@ -303,7 +307,7 @@ pub(crate) fn extract_directives(
 
 static IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"!\[([^\]\n]*)\]\(\s*(<[^>\n]*>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+"([^"\n]*)")?\s*\)"#,
+        r#"!\[([^\]\n]*)\](?:\(\s*(<[^>\n]*>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)|\[([^\]\n]+)\])"#,
     )
     .unwrap()
 });
@@ -545,20 +549,29 @@ fn map_markdown_text(md: &str, mut f: impl FnMut(&str) -> String) -> String {
 }
 
 /// スライドから `![bg ...](...)` を取り出して背景として返す（その画像だけの行は削除する）
-pub(crate) fn extract_background(md: &str) -> (String, Background) {
+/// 参照形式（`![bg][label]`）の画像は、`link_dest` でリンク先を調べる
+pub(crate) fn extract_background(
+    md: &str,
+    link_dest: impl Fn(&str) -> Option<String>,
+) -> (String, Background) {
     let mut bg = Background::default();
     let replaced = map_markdown_text(md, |text| {
         IMAGE_RE
             .replace_all(text, |caps: &regex::Captures| {
                 let kw = parse_image_keywords(&caps[1]);
-                if !kw.bg {
+                let src = match (caps.get(2), caps.get(3)) {
+                    (Some(src), _) => Some(strip_angle(src.as_str()).to_string()),
+                    (_, Some(label)) => link_dest(label.as_str()),
+                    _ => None,
+                };
+                let Some(src) = src.filter(|_| kw.bg) else {
                     return caps[0].to_string();
-                }
+                };
                 if kw.split.is_some() {
                     bg.split = kw.split.clone();
                 }
                 bg.images.push(BgImage {
-                    src: strip_angle(&caps[2]).to_string(),
+                    src,
                     alt: kw.alt,
                     fit: kw.fit.unwrap_or(BgFit::Cover),
                     filter: kw.filters.join(" "),
@@ -630,7 +643,9 @@ pub(crate) fn background_section_attrs(bg: &Background) -> (Vec<String>, Option<
             SplitSide::Left => "bg-split-left".to_string(),
             SplitSide::Right => "bg-split-right".to_string(),
         });
-        style = Some(format!("--bg-split:{size};"));
+        // 余白の計算に使う `%` は親要素の幅が基準になるため、割合は単位のない数でも渡す
+        let ratio = size.trim_end_matches('%').parse::<f64>().unwrap_or(50.0) / 100.0;
+        style = Some(format!("--bg-split:{size};--bg-split-ratio:{ratio};"));
     }
     (classes, style)
 }
@@ -996,6 +1011,7 @@ mod tests {
     fn background_images_are_extracted_with_split() {
         let (md, bg) = extract_background(
             "# 見出し\n\n![bg right:40% contain](img/a.png)\n\n本文 ![図](b.png)\n",
+            |_| None,
         );
         assert_eq!(md, "# 見出し\n\n\n本文 ![図](b.png)\n");
         assert_eq!(bg.images.len(), 1);
@@ -1004,14 +1020,17 @@ mod tests {
         assert_eq!(bg.split, Some((SplitSide::Right, "40%".to_string())));
         let (classes, style) = background_section_attrs(&bg);
         assert_eq!(classes, vec!["has-bg", "bg-split", "bg-split-right"]);
-        assert_eq!(style.as_deref(), Some("--bg-split:40%;"));
+        assert_eq!(
+            style.as_deref(),
+            Some("--bg-split:40%;--bg-split-ratio:0.4;")
+        );
         assert!(render_background(&bg).contains(r#"src="img/a.png""#));
     }
 
     #[test]
     fn background_in_code_is_ignored() {
         let src = "`![bg](a.png)`\n```\n![bg](b.png)\n```\n";
-        let (md, bg) = extract_background(src);
+        let (md, bg) = extract_background(src, |_| None);
         assert!(bg.is_empty());
         assert_eq!(md, src);
     }
@@ -1038,7 +1057,8 @@ mod tests {
 
     #[test]
     fn background_path_may_contain_parentheses() {
-        let (md, bg) = extract_background("![bg](img/x(1).png)\n<!-- ![bg](old.png) -->\n");
+        let (md, bg) =
+            extract_background("![bg](img/x(1).png)\n<!-- ![bg](old.png) -->\n", |_| None);
         assert_eq!(md, "<!-- ![bg](old.png) -->\n");
         assert_eq!(bg.images.len(), 1);
         assert_eq!(bg.images[0].src, "img/x(1).png");

@@ -546,3 +546,34 @@ describe("outline-and-sync: syncEditorToPreview (bidirectional)", () => {
     }
   });
 });
+
+describe("blocks that the converter does not read as ordinary text", () => {
+  const texts = (md: string) => extractMarkdownHeadings(md).map((h) => h.text);
+  const slideAt = (md: string, needle: string) => getSlideIndexAtCursor(md, md.indexOf(needle));
+
+  it("does not take a list or quote under a paragraph for a Setext heading", () => {
+    assert.deepEqual(texts("# 第1回\n\n目標は次のとおり。\n- 目標1\n- 目標2\n---\n\n## 次"), ["第1回", "次"]);
+    assert.deepEqual(texts("a\n1. b\n---"), []);
+    assert.deepEqual(texts("a\n> b\n---"), []);
+    assert.deepEqual(texts("a\n2024. b\n---"), ["a 2024. b"]);
+  });
+
+  it("keeps `---` inside indented code and <pre> in the same slide", () => {
+    assert.equal(slideAt("# a\n\n    x\n    ---\n\nend", "end"), 0);
+    assert.equal(slideAt("<pre>\n\n---\n</pre>\nend", "end"), 0);
+    assert.equal(slideAt("- a\n\n  ---\n\nend", "end"), 1);
+    assert.equal(slideAt("<div>\n    a\n    ---\nend", "end"), 1);
+  });
+
+  it("skips slides that are commented out, but not those with notes or directives", () => {
+    assert.equal(slideAt("# A\n\n---\n\n<!--\n# x\n-->\n\n---\n\n# B", "# B"), 1);
+    assert.equal(slideAt("# A\n\n---\n\n<!-- note: x -->\n\n---\n\n# B", "# B"), 2);
+    assert.equal(slideAt("# A\n\n---\n\n<!-- class: invert -->\n\n---\n\n# B", "# B"), 2);
+  });
+
+  it("counts a cover only for top-level fields with a value", () => {
+    assert.equal(slideAt("---\nmarp:\n  title: x\n---\n# A", "# A"), 0);
+    assert.equal(slideAt("---\ntitle: >\ntheme: a\n---\n# A", "# A"), 0);
+    assert.equal(slideAt("---\ntitle: >\n  x\n---\n# A", "# A"), 1);
+  });
+});

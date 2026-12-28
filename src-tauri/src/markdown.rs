@@ -11,7 +11,7 @@ use pulldown_cmark::{
 };
 use regex::Regex;
 use syntect::html::highlighted_html_for_string;
-use syntect::parsing::SyntaxSet;
+use syntect::parsing::{SyntaxReference, SyntaxSet};
 
 use crate::block_scan::{
     inline_code_end, math_blocks_to_fences, scan_blocks, LineKind, MATH_FENCE_LANG,
@@ -37,6 +37,15 @@ pub(crate) struct MarkdownRenderer<'a> {
     link_defs: HashMap<String, (String, String)>,
     /// 文書全体の脚注の定義（ラベル → 定義の Markdown）
     footnote_defs: Vec<(String, String)>,
+    notes: Footnotes,
+}
+
+/// まとめて出力するまで集めておく脚注
+#[derive(Default)]
+struct Footnotes {
+    /// 参照された順のラベル
+    order: Vec<String>,
+    definitions: Vec<(String, Vec<Event<'static>>)>,
 }
 
 type Events<'e> = Vec<(Event<'e>, Range<usize>)>;
@@ -67,6 +76,7 @@ impl<'a> MarkdownRenderer<'a> {
             footnotes: 0,
             link_defs: HashMap::new(),
             footnote_defs: Vec::new(),
+            notes: Footnotes::default(),
         }
     }
 
@@ -75,7 +85,7 @@ impl<'a> MarkdownRenderer<'a> {
         if !markdown.contains("]:") {
             return;
         }
-        let source = math_blocks_to_fences(markdown);
+        let source = math_blocks_to_fences(markdown, display_math_line);
         let parser = Parser::new_ext(&source, parser_options());
         for (label, def) in parser.reference_definitions().iter() {
             let title = def.title.as_deref().unwrap_or("").to_string();
@@ -104,8 +114,15 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     pub(crate) fn render(&mut self, markdown: &str) -> String {
+        let mut html = self.render_part(markdown);
+        html.push_str(&self.take_footnotes());
+        html
+    }
+
+    /// 段組みなど、1 枚の一部を変換する。脚注の定義は `take_footnotes` でまとめて出力する
+    pub(crate) fn render_part(&mut self, markdown: &str) -> String {
         let source = separate_callouts_from_html(markdown);
-        let source = self.with_missing_footnotes(math_blocks_to_fences(&source));
+        let source = self.with_missing_footnotes(math_blocks_to_fences(&source, display_math_line));
         let source = fix_inline_marks(&source);
 
         let link_defs = &self.link_defs;
@@ -235,9 +252,8 @@ impl<'a> MarkdownRenderer<'a> {
             code
         };
         let syntaxes = self.opts.syntaxes;
-        let syntax = syntaxes
-            .find_syntax_by_token(lang)
-            .unwrap_or_else(|| syntaxes.find_syntax_plain_text());
+        let syntax =
+            find_syntax(syntaxes, lang).unwrap_or_else(|| syntaxes.find_syntax_plain_text());
         let highlighted = highlighted_html_for_string(code, syntaxes, syntax, self.opts.code_theme)
             .unwrap_or_else(|_| format!("<pre><code>{}</code></pre>", escape_html(code)));
         let label = if lang.is_empty() {
@@ -262,38 +278,28 @@ impl<'a> MarkdownRenderer<'a> {
         )
     }
 
-    /// 脚注の参照に番号を振り、定義を末尾にまとめる（参照されていない定義は出力しない）
+    /// 脚注の参照に番号を振り、定義を取り分ける
     fn collect_footnotes<'e>(&mut self, events: Vec<Event<'e>>) -> Vec<Event<'e>> {
-        let has_footnotes = events.iter().any(|e| {
-            matches!(
-                e,
-                Event::FootnoteReference(_) | Event::Start(Tag::FootnoteDefinition(_))
-            )
-        });
-        if !has_footnotes {
-            return events;
-        }
         let first_id = self.footnotes + 1;
-        let mut order: Vec<String> = Vec::new();
+        let notes = &mut self.notes;
         let mut body = Vec::with_capacity(events.len());
-        let mut definitions: Vec<(String, Vec<Event>)> = Vec::new();
-        let mut open: Option<usize> = None;
+        let mut open = false;
         for event in events {
             let event = match event {
                 Event::Start(Tag::FootnoteDefinition(label)) => {
-                    open = Some(definitions.len());
-                    definitions.push((label.to_string(), Vec::new()));
+                    open = true;
+                    notes.definitions.push((label.to_string(), Vec::new()));
                     continue;
                 }
                 Event::End(TagEnd::FootnoteDefinition) => {
-                    open = None;
+                    open = false;
                     continue;
                 }
                 Event::FootnoteReference(label) => {
-                    let known = order.iter().position(|l| *l == *label);
+                    let known = notes.order.iter().position(|l| *l == *label);
                     let index = known.unwrap_or_else(|| {
-                        order.push(label.to_string());
-                        order.len() - 1
+                        notes.order.push(label.to_string());
+                        notes.order.len() - 1
                     });
                     let id = first_id + index;
                     let anchor = match known {
@@ -307,20 +313,30 @@ impl<'a> MarkdownRenderer<'a> {
                 }
                 other => other,
             };
-            match open {
-                Some(index) => definitions[index].1.push(event),
+            match notes.definitions.last_mut().filter(|_| open) {
+                Some((_, definition)) => definition.push(event.into_static()),
                 None => body.push(event),
             }
         }
-        self.footnotes += order.len();
-        if order.is_empty() {
-            return body;
-        }
+        body
+    }
 
-        body.push(Event::Html(
+    /// 集めた脚注の一覧の HTML（参照されていない定義は出力しない）
+    pub(crate) fn take_footnotes(&mut self) -> String {
+        let Footnotes {
+            order,
+            mut definitions,
+        } = std::mem::take(&mut self.notes);
+        if order.is_empty() {
+            return String::new();
+        }
+        let first_id = self.footnotes + 1;
+        self.footnotes += order.len();
+
+        let mut body = vec![Event::Html(
             "\n<section class=\"footnotes\" role=\"doc-endnotes\" aria-label=\"脚注\"><ol>\n"
                 .into(),
-        ));
+        )];
         for (index, label) in order.iter().enumerate() {
             let id = first_id + index;
             let mut note = definitions
@@ -344,13 +360,44 @@ impl<'a> MarkdownRenderer<'a> {
             body.push(Event::Html("</li>\n".into()));
         }
         body.push(Event::Html("</ol></section>\n".into()));
-        body
+        let mut html = String::new();
+        pulldown_cmark::html::push_html(&mut html, body.into_iter());
+        add_scope_to_table_headers(&html)
     }
+
+    /// 参照形式（`![図][label]`）のリンク先
+    pub(crate) fn link_dest(&self, label: &str) -> Option<&str> {
+        self.link_defs
+            .get(&normalize_label(label))
+            .map(|(dest, _)| dest.as_str())
+    }
+}
+
+/// 言語名に対応する構文定義。定義にない別名は、よく使う書き方だけ対応付ける
+pub(crate) fn find_syntax<'s>(syntaxes: &'s SyntaxSet, lang: &str) -> Option<&'s SyntaxReference> {
+    let lower = lang.to_ascii_lowercase();
+    let name = match lower.as_str() {
+        "csharp" => "cs",
+        "shell" | "zsh" | "console" => "bash",
+        "jsx" => "js",
+        "docker" => "dockerfile",
+        "golang" => "go",
+        "fortran" => "f90",
+        "pwsh" => "powershell",
+        "objective-c" | "objectivec" => "objc",
+        _ => lang,
+    };
+    syntaxes.find_syntax_by_token(name)
 }
 
 fn display_math_html(tex: &str) -> String {
     let tex = escape_html(tex);
     format!(r#"<div class="math-display" data-math="{tex}">$${tex}$$</div>"#)
+}
+
+/// HTML ブロックを途切れさせないよう、空行を含む数式も 1 行にする
+fn display_math_line(tex: &str) -> String {
+    display_math_html(tex).replace('\n', "&#10;")
 }
 
 fn plain_text(events: &[Event]) -> String {
@@ -614,7 +661,7 @@ fn is_punct_or_symbol(c: char) -> bool {
 
 /// パーサーに渡す前に、行の中の記法を補正する。コードブロックには干渉しない。
 ///
-/// - `$100と$200` のように、閉じの `$` の直後が数字のものは数式とみなさない
+/// - `$100と$200` のような金額の `$` は、数式とみなさない
 /// - CommonMark の flanking delimiter 規約により、日本語文中で前後にスペースがない
 ///   `**...**` / `*...*` / `~~...~~`（例: `これは**「重要」**です`, `**C++**の解説`）が
 ///   強調にならない問題を解消する
@@ -622,15 +669,12 @@ fn fix_inline_marks(markdown: &str) -> String {
     if !markdown.contains(['*', '~', '$']) {
         return markdown.to_string();
     }
-    let code_ranges: Vec<Range<usize>> = Parser::new_ext(markdown, parser_options())
-        .into_offset_iter()
-        .filter(|(event, _)| matches!(event, Event::Start(Tag::CodeBlock(_))))
-        .map(|(_, range)| range)
-        .collect();
+    let (code_ranges, protected) = unfixable_ranges(markdown);
 
     let mut out = String::with_capacity(markdown.len());
     let mut offset = 0;
     let mut next_code = 0;
+    let mut next_protected = 0;
     for line in markdown.split_inclusive('\n') {
         let (body, newline) = match line.strip_suffix('\n') {
             Some(body) => (body, "\n"),
@@ -646,7 +690,26 @@ fn fix_inline_marks(markdown: &str) -> String {
         if in_code {
             out.push_str(body);
         } else {
-            let mut fixed = escape_currency_dollars(body);
+            // 書き換えてはいけない部分を 1 文字の目印に置き換えておき、補正の後で戻す
+            let mut masked = String::with_capacity(body.len());
+            let mut kept: Vec<&str> = Vec::new();
+            let mut copied = offset;
+            while let Some(range) = protected.get(next_protected).filter(|r| r.start < end) {
+                let (from, to) = (range.start.max(copied), range.end.min(end));
+                if from < to {
+                    masked.push_str(&markdown[copied..from]);
+                    masked.push(PROTECTED_MARK);
+                    kept.push(&markdown[from..to]);
+                    copied = to;
+                }
+                if range.end > end {
+                    break;
+                }
+                next_protected += 1;
+            }
+            masked.push_str(&markdown[copied..end]);
+
+            let mut fixed = escape_currency_dollars(&masked);
             for (delim, run, open, close) in [
                 ('*', 3, "<strong><em>", "</em></strong>"),
                 ('*', 2, "<strong>", "</strong>"),
@@ -655,13 +718,77 @@ fn fix_inline_marks(markdown: &str) -> String {
             ] {
                 fixed = fix_cjk_delim_in_line(&fixed, delim, run, open, close);
             }
-            out.push_str(&fixed);
+            let mut parts = fixed.split(PROTECTED_MARK);
+            out.push_str(parts.next().unwrap_or(""));
+            for (part, original) in parts.zip(kept) {
+                out.push_str(original);
+                out.push_str(part);
+            }
         }
         out.push_str(newline);
         offset += line.len();
     }
     out
 }
+
+/// 書き換えない部分の目印。私用領域の文字なので、強調の判定では記号として扱われる
+const PROTECTED_MARK: char = '\u{F8F0}';
+
+/// コードブロックの範囲と、行の中で書き換えてはいけない範囲（画像・リンク先・HTML タグ）
+fn unfixable_ranges(markdown: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let mut code = Vec::new();
+    let mut protected: Vec<Range<usize>> = Vec::new();
+    let has_mark = markdown.contains(PROTECTED_MARK);
+    // 開いているリンクの、文字列が終わる位置
+    let mut link_text_ends: Vec<usize> = Vec::new();
+    for (event, range) in Parser::new_ext(markdown, parser_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code.push(range),
+            Event::Start(Tag::Link { link_type, .. }) => {
+                let is_autolink = matches!(link_type, LinkType::Autolink | LinkType::Email);
+                link_text_ends.push(if is_autolink {
+                    range.start
+                } else {
+                    range.start + 1
+                });
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some(text_end) = link_text_ends.pop() {
+                    protected.push(text_end..range.end);
+                    if let Some(outer) = link_text_ends.last_mut() {
+                        *outer = range.end;
+                    }
+                }
+            }
+            Event::Start(Tag::Image { .. }) | Event::InlineHtml(_) => {
+                if let Some(text_end) = link_text_ends.last_mut() {
+                    *text_end = range.end;
+                }
+                protected.push(range);
+            }
+            Event::Html(html) => {
+                for tag in HTML_TAG_RE.find_iter(&html) {
+                    protected.push(range.start + tag.start()..range.start + tag.end());
+                }
+            }
+            _ => {
+                if let Some(text_end) = link_text_ends.last_mut() {
+                    if markdown.as_bytes().get(*text_end.max(&mut 1) - 1) != Some(&b'<') {
+                        *text_end = (*text_end).max(range.end);
+                    }
+                }
+            }
+        }
+    }
+    if has_mark {
+        protected.clear();
+    }
+    protected.sort_by_key(|r| r.start);
+    (code, protected)
+}
+
+static HTML_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"</?[A-Za-z][^<>]*>").expect("valid regex"));
 
 /// `start` から始まるインラインコードまたは数式の終わりの位置
 fn protected_span_end(line: &str, start: usize) -> Option<usize> {
@@ -697,6 +824,23 @@ fn math_span_end(line: &str, start: usize) -> Option<usize> {
     None
 }
 
+/// `$` の直後が数字で、次の `$` までが式に見えなければ金額とみなす
+fn is_currency(line: &str, start: usize) -> bool {
+    let rest = &line[start + 1..];
+    if !rest.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let Some(end) = math_span_end(line, start) else {
+        return false;
+    };
+    let tex = &line[start + 1..end - 1];
+    let has_prose = !tex.contains("\\text")
+        && tex
+            .chars()
+            .any(|c| !c.is_ascii() && (c.is_alphabetic() || is_punct_or_symbol(c)));
+    has_prose || tex.ends_with([' ', '\t']) || line[end..].starts_with(|c: char| c.is_ascii_digit())
+}
+
 fn escape_currency_dollars(line: &str) -> String {
     if !line.contains('$') {
         return line.to_string();
@@ -711,16 +855,13 @@ fn escape_currency_dollars(line: &str) -> String {
             b'`' => i = inline_code_end(line, i).unwrap_or_else(|| i + run_len(bytes, i)),
             b'$' => {
                 let run = run_len(bytes, i);
-                let end = math_span_end(line, i);
-                let before_digit =
-                    end.is_some_and(|end| bytes.get(end).is_some_and(u8::is_ascii_digit));
-                if run == 1 && before_digit {
+                if run == 1 && is_currency(line, i) {
                     out.push_str(&line[copied..i]);
                     out.push('\\');
                     copied = i;
                     i += 1;
                 } else {
-                    i = end.unwrap_or(i + run);
+                    i = math_span_end(line, i).unwrap_or(i + run);
                 }
             }
             _ => i += 1,
@@ -1054,5 +1195,26 @@ mod tests {
         assert_eq!(r.mode.as_deref(), Some("slide"));
         assert_eq!(r.author, "C# 入門");
         assert_eq!(r.course, "It's");
+    }
+
+    #[test]
+    fn currency_and_math_can_share_a_paragraph() {
+        let count = |md: &str| doc(md).matches("math-inline").count();
+        assert_eq!(count("入力は$10、出力は$30で、変数$x$を使う。"), 1);
+        assert_eq!(count("$x$1と$y$を足す。"), 2);
+        assert_eq!(count("$100と$200"), 0);
+        assert_eq!(count("$5$ と $2x + 3$ と $30\\text{度}$"), 3);
+    }
+
+    #[test]
+    fn emphasis_repair_leaves_urls_and_attributes_alone() {
+        let html =
+            doc("![これは**「図」**です](a.png) [資料**「z」**よ](https://e.com/**「x」**y)");
+        assert!(html.contains("alt=\"これは**「図」**です\""), "{html}");
+        assert!(html.contains("資料<strong>「z」</strong>よ</a>"), "{html}");
+        assert_eq!(html.matches("<strong>").count(), 1);
+        let html = doc("<span title=\"a**「x」**y\">a**「b」**c</span> **[「l」](u)**です");
+        assert_eq!(html.matches("<strong>").count(), 2, "{html}");
+        assert!(html.contains("title=\"a**「x」**y\""), "{html}");
     }
 }

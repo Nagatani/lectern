@@ -1221,6 +1221,8 @@ body.is-resizing * {
   flex: 1;
   overflow-y: auto;
   padding: 24px;
+  /* 資料の中の position: fixed が、アプリの画面全体を覆わないようにする */
+  contain: layout paint;
 }
 
 /* Document Mode (A4 Handout Style) */
@@ -1261,6 +1263,12 @@ body.is-resizing * {
 
 .lecture-slide.hidden-slide {
   display: none;
+}
+
+/* 一覧表示で、カーソルや ◀ ▶ で選んでいるスライド */
+.lecture-slide.is-current-slide {
+  outline: 6px solid var(--brand);
+  outline-offset: 4px;
 }
 
 .slide-footer {
@@ -1997,6 +2005,14 @@ dialog::backdrop {
   #toast-region,
   dialog {
     display: none !important;
+  }
+
+  .preview-viewport {
+    contain: none;
+  }
+
+  .lecture-slide.is-current-slide {
+    outline: none;
   }
 
   .preview-viewport .lecture-render-root.lecture-render-root {
