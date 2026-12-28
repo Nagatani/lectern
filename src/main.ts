@@ -2971,7 +2971,14 @@ async function printLecture(tabId: string): Promise<void> {
     const root = ".lecture-render-root".repeat(4);
     style.textContent += pageBackgroundCss(lecture, `#print-root ${root}`);
   }
-  window.addEventListener("afterprint", () => printRoot.remove(), { once: true });
+  // 印刷パネルは内容を何度か描き直すので、afterprint ではなく、次にアプリを操作したときに片付ける
+  const cleanup = (): void => {
+    printRoot.remove();
+    window.removeEventListener("pointerdown", cleanup, true);
+    window.removeEventListener("keydown", cleanup, true);
+  };
+  window.addEventListener("pointerdown", cleanup, true);
+  window.addEventListener("keydown", cleanup, true);
   window.print();
 }
 
