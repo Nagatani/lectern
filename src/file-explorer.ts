@@ -70,6 +70,8 @@ export interface FileExplorerController {
     workspacePath: string,
     options?: { preserveExpanded?: boolean }
   ): Promise<ExplorerFileEntry[]>;
+  /** The folder the tree shows */
+  getRootPath(): string;
   /** Reload the current workspace root and all currently expanded folders */
   refresh(): Promise<void>;
   /** Pick up changes made by other apps, unless a name is being typed or a menu is open */
@@ -1626,6 +1628,8 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
   /** 最後に始めた読み込みの番号（遅れて終わった古い読み込みで、一覧を戻さないため） */
   let loadRequest = 0;
+  /** 別のフォルダへ切り替えている途中か（その間の再読み込みで、元のフォルダに戻さないため） */
+  let switchingRoot = false;
 
   async function loadRoot(
     workspacePath: string,
@@ -1633,10 +1637,17 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
   ): Promise<ExplorerFileEntry[]> {
     const request = ++loadRequest;
     const isSame = currentRootPath === workspacePath;
+    switchingRoot = !isSame;
     const keepsFolders = isSame || Boolean(options?.preserveExpanded);
 
     // 読み込めなかったときに今の一覧が残るよう、読み終えてから差し替える
-    const loaded = new Map([[workspacePath, await deps.listDirectory(workspacePath)]]);
+    const loaded = new Map<string, ExplorerFileEntry[]>();
+    try {
+      loaded.set(workspacePath, await deps.listDirectory(workspacePath));
+    } catch (err) {
+      if (request === loadRequest) switchingRoot = false;
+      throw err;
+    }
     const unreadable = new Set<string>();
     if (keepsFolders) {
       await Promise.all(
@@ -1652,6 +1663,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     const rootEntries = loaded.get(workspacePath)!;
     if (request !== loadRequest) return rootEntries;
 
+    switchingRoot = false;
     currentRootPath = workspacePath;
     activeFilePath = deps.getActiveFilePath();
     inlineCreate = null;
@@ -1677,7 +1689,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
   async function refresh(): Promise<void> {
     const root = currentRootPath || deps.getWorkspacePath();
-    if (!root) return;
+    if (!root || switchingRoot) return;
     await loadRoot(root, { preserveExpanded: true });
   }
 
@@ -1783,7 +1795,10 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
     const rowIndex = getVisibleRows().findIndex((row) => row.dataset.path === entry.path);
     const deleted = await deps.onDeleteEntry(entry.path, relLabel, entry.is_dir);
     // 確認の後、続けてキーボードで操作できるようにする
-    if (document.activeElement === document.body || treeEl.contains(document.activeElement)) treeEl.focus();
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || treeEl.contains(focused) || focused.closest("dialog")) {
+      treeEl.focus();
+    }
     if (!deleted) {
       // 他のアプリで先に削除されていれば、一覧から消す
       await refreshIfIdle();
@@ -1869,6 +1884,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
 
   return {
     loadRoot,
+    getRootPath: () => currentRootPath,
     refresh,
     refreshIfIdle,
     setActiveFile,

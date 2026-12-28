@@ -2217,6 +2217,8 @@ async function loadWorkspace(
     const entries = await fileExplorer.loadRoot(workspacePath, {
       preserveExpanded: isSameWorkspace,
     });
+    // 読み込んでいる間に、別のフォルダへ切り替えられた
+    if (fileExplorer.getRootPath() !== workspacePath) return false;
     state.workspacePath = workspacePath;
     updateWindowTitle();
     elWorkspacePathLabel.textContent = workspacePath;
