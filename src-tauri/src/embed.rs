@@ -38,7 +38,7 @@ type RefRewriter<'a> = &'a mut dyn FnMut(RefKind, &str) -> Option<String>;
 
 /// CSS テキスト中の `url(...)` と `@import` の値を `f` で置き換える（`f` が `None` を返したものはそのまま）。
 /// 引用符は元の種類（`"` / `'` / `&quot;` / なし）を保つので、`style` 属性の中でも安全に使える。
-/// コメントと、`@import` 以外の文字列の中は対象外
+/// コメントと、`@import`・`image-set()` 以外の文字列の中は対象外
 pub fn rewrite_css_refs(css: &str, f: RefRewriter) -> String {
     let bytes = css.as_bytes();
     let starts_with = |at: usize, word: &str| {
@@ -49,6 +49,8 @@ pub fn rewrite_css_refs(css: &str, f: RefRewriter) -> String {
     let mut out = String::with_capacity(css.len());
     let mut copied = 0;
     let mut in_import = false;
+    // `image-set(` の中にいる間の、開いた括弧の数
+    let mut image_set_depth = 0;
     let mut i = 0;
     while i < bytes.len() {
         let kind = if in_import {
@@ -68,6 +70,20 @@ pub fn rewrite_css_refs(css: &str, f: RefRewriter) -> String {
             }
             b';' | b'{' | b'}' => {
                 in_import = false;
+                image_set_depth = 0;
+                None
+            }
+            b'i' | b'I' if starts_with(i, "image-set(") => {
+                image_set_depth = 1;
+                i += "image-set(".len();
+                continue;
+            }
+            b'(' if image_set_depth > 0 => {
+                image_set_depth += 1;
+                None
+            }
+            b')' if image_set_depth > 0 => {
+                image_set_depth -= 1;
                 None
             }
             b'@' if starts_with(i, "@import") => {
@@ -77,7 +93,8 @@ pub fn rewrite_css_refs(css: &str, f: RefRewriter) -> String {
             }
             quote @ (b'"' | b'\'') => {
                 let end = string_end(bytes, i + 1, quote);
-                if in_import {
+                // `type("image/avif")` の中は画像の指定ではない
+                if in_import || image_set_depth == 1 {
                     Some((i + 1..end, end + 1))
                 } else {
                     i = end + 1;
@@ -97,7 +114,10 @@ pub fn rewrite_css_refs(css: &str, f: RefRewriter) -> String {
                 let Some(len) = css[start..].find(terminator) else {
                     break;
                 };
-                Some((start..start + len, start + len + terminator.len()))
+                let next = start + len + terminator.len();
+                let closes_later = image_set_depth > 0 && !quote.is_empty();
+                image_set_depth += usize::from(closes_later);
+                Some((start..start + len, next))
             }
             _ => None,
         };
@@ -347,7 +367,7 @@ pub fn embed_local_css_urls(css: &str, base_dir: Option<&Path>) -> String {
     })
 }
 
-/// HTML の `style` 属性中の `url()` や `srcset` などが指すローカルの画像・フォントを Data URI に埋め込む
+/// HTML の `<style>`・`style` 属性中の `url()` や `srcset` などが指すローカルの画像・フォントを Data URI に埋め込む
 /// （`<img src>` は `converter` 側で埋め込み済み）
 pub fn embed_local_html_refs(html: &str, base_dir: Option<&Path>) -> String {
     let mut embed = |kind: RefKind, value: &str| {
@@ -355,8 +375,29 @@ pub fn embed_local_html_refs(html: &str, base_dir: Option<&Path>) -> String {
             .then(|| local_resource_data_uri(&html_unescape(value), base_dir))
             .flatten()
     };
-    let html = rewrite_attr_refs(html, &mut embed);
-    rewrite_style_attr_urls(&html, &mut embed)
+    rewrite_all_resource_refs(html, &mut embed)
+}
+
+/// `<style>`・`style` 属性の `url()` のうち、見つからないローカルファイルを指すもの
+pub fn find_missing_css_refs(html: &str, base_dir: Option<&Path>) -> Vec<String> {
+    let mut missing = Vec::new();
+    let mut check = |kind: RefKind, value: &str| {
+        let value = html_unescape(value);
+        let has_scheme = value
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.len() > 1 && !scheme.contains(['/', '.']));
+        let is_local = kind == RefKind::Asset
+            && !value.is_empty()
+            && !value.starts_with(['#', '/'])
+            && !has_scheme;
+        if is_local && resolve_local_resource(&value, base_dir).is_none() {
+            missing.push(value);
+        }
+        None
+    };
+    let html = rewrite_style_block_urls(html, &mut check);
+    rewrite_style_attr_urls(&html, &mut check);
+    missing
 }
 
 // ---------------------------------------------------------------------------
@@ -625,6 +666,36 @@ pub async fn embed_remote_resources(html: String) -> (String, Vec<String>) {
     )
 }
 
+/// PDF 用に、Web 上の画像・フォントを先に取得して埋め込む。
+/// 応答しないサーバーへの参照が残っているとブラウザが印刷を始めないため、取得できなかったものは空にする
+pub async fn embed_remote_resources_for_pdf(html: String) -> (String, Vec<String>) {
+    let refs = collect_remote_refs(&html);
+    if refs.is_empty() {
+        return (html, Vec::new());
+    }
+    // 動画・音声は PDF に載らないので、取得せず知らせもしない
+    let wanted = refs
+        .iter()
+        .filter(|(kind, _)| *kind != RefKind::Media)
+        .cloned()
+        .collect();
+    let mut outcome = fetch_remote_resources(wanted).await;
+    for found in refs {
+        let empty = match found.0 {
+            RefKind::Stylesheet => "data:text/css,",
+            RefKind::Asset | RefKind::Media => "data:,",
+        };
+        outcome
+            .data_uris
+            .entry(found)
+            .or_insert_with(|| empty.to_string());
+    }
+    (
+        apply_remote_data_uris(&html, &outcome.data_uris),
+        outcome.failed,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,6 +707,28 @@ mod tests {
         assert_eq!(
             out,
             r#"a{background:url("X-a.png")} b{background:url( 'X-b.png' )} c{background:url(X-c.png)} d{x:myurl(d.png)}"#
+        );
+    }
+
+    #[test]
+    fn css_rewrite_reads_strings_in_image_set_but_not_types() {
+        let css = r#"a{background:image-set("a.png" type("image/png") 1x, url(b.png) 2x)} b{content:"c.png"}"#;
+        assert_eq!(
+            rewrite_css_refs(css, &mut |_, v| Some(format!("X-{v}"))),
+            r#"a{background:image-set("X-a.png" type("image/png") 1x, url(X-b.png) 2x)} b{content:"c.png"}"#
+        );
+    }
+
+    #[test]
+    fn local_css_refs_that_do_not_exist_are_reported() {
+        let html = concat!(
+            "<style>a{background:url(missing-a.png)} b{background:url(https://example.com/x.png)}",
+            " c{fill:url(#grad)} d{background:url(data:image/png;base64,AA)}</style>",
+            r#"<p style="background:url('missing-b.png')">x</p>"#,
+        );
+        assert_eq!(
+            find_missing_css_refs(html, Some(&std::env::temp_dir())),
+            ["missing-a.png", "missing-b.png"]
         );
     }
 

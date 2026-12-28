@@ -10,7 +10,8 @@
           gap: 32px;
           padding: 32px 16px;
         }
-        .lecture-slide {
+        /* テーマ CSS の指定が必ず勝つよう、:where() で優先順位を下げる */
+        :where(.lecture-slide) {
           width: 1120px;
           height: 630px;
           background: #ffffff;

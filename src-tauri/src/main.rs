@@ -6,7 +6,7 @@ use lectern_lib::converter::{
     build_standalone_html_with_base_dir, compile_lecture_markdown_with_image_mode,
     frontmatter_mode, percent_decode_path, ImageMode,
 };
-use lectern_lib::embed::embed_remote_resources;
+use lectern_lib::embed::{embed_remote_resources, embed_remote_resources_for_pdf};
 use lectern_lib::fs_ops::{read_file_utf8, write_output_file};
 use lectern_lib::pdf::render_html_to_pdf;
 use lectern_lib::themes::{find_theme, resolve_theme_css_allowing_path};
@@ -350,6 +350,13 @@ fn convert_one(input_path: &Path, out: &Path, args: &CliArgs) -> Result<(), Stri
         .unwrap_or(false);
 
     if is_pdf {
+        let (full_html, failed) =
+            tauri::async_runtime::block_on(embed_remote_resources_for_pdf(full_html));
+        warnings.extend(
+            failed
+                .iter()
+                .map(|url| format!("読み込めなかった Web 上のファイル: {}", url)),
+        );
         let bytes = render_html_to_pdf(&full_html, out)?;
         println!(
             "✅ PDF出力完了: {} ({:.1} KB, mode={}, theme={})",

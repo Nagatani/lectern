@@ -1168,6 +1168,7 @@ async fn export_lecture_handout_pdf(
         Some(&base_dir),
     );
     let html = build_handout_html(&slide_html, page_width_mm, page_height_mm);
+    let (html, remote_failed) = embed::embed_remote_resources_for_pdf(html).await;
     let out_for_task = out_path.clone();
     let bytes =
         tauri::async_runtime::spawn_blocking(move || render_html_to_pdf(&html, &out_for_task))
@@ -1184,7 +1185,7 @@ async fn export_lecture_handout_pdf(
             resolved_id,
             bytes as f64 / 1024.0
         ),
-        remote_failed: Vec::new(),
+        remote_failed,
     }))
 }
 
@@ -1229,6 +1230,7 @@ async fn export_lecture_pdf(
         Some(&resolved_css),
         Some(&base_dir),
     );
+    let (full_html, remote_failed) = embed::embed_remote_resources_for_pdf(full_html).await;
     let out_path_for_pdf = out_path.clone();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         render_html_to_pdf(&full_html, &out_path_for_pdf)
@@ -1245,7 +1247,7 @@ async fn export_lecture_pdf(
             resolved_id,
             bytes as f64 / 1024.0
         ),
-        remote_failed: Vec::new(),
+        remote_failed,
     }))
 }
 

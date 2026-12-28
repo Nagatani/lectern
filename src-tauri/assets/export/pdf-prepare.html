@@ -12,67 +12,17 @@
     }
   </style>
   <script>
-    // PDF 出力用：用紙やスライドからはみ出す内容を、印刷の前に収まる大きさへ調整する
+    // PDF 出力用：描画が終わるのを待って、印刷に合わせた調整をする
     (function () {
       const root = document.querySelector(".lecture-render-root");
-      const all = (selector) => Array.from(document.querySelectorAll(selector));
+@@print_fit@@
 
-      // 折り返せない数式は文字を縮める。列の多い表は縮め、それでも広ければ単語の途中でも折り返す
-      function fitWidths() {
-        all(".math-display").forEach((el) => {
-          let size = 1;
-          for (let i = 0; i < 4 && el.scrollWidth > el.clientWidth + 1; i++) {
-            size = Math.max(0.15, (size * el.clientWidth * 0.98) / el.scrollWidth);
-            el.style.setProperty("font-size", size + "em", "important");
-          }
-        });
-        all(".lecture-render-root table").forEach((table) => {
-          const available = table.parentElement.clientWidth;
-          const shrink = (smallest) => {
-            const width = table.offsetWidth;
-            if (width > available + 1) table.style.zoom = Math.max(smallest, available / width);
-          };
-          shrink(0.45);
-          if (table.getBoundingClientRect().width <= available + 2) return;
-          table.style.zoom = "";
-          table.querySelectorAll("th, td").forEach((c) => (c.style.overflowWrap = "anywhere"));
-          shrink(0.3);
-        });
-      }
-
-      function fitSlides() {
-        all(".lecture-slide").forEach((slide) => {
-          const overflows = () =>
-            slide.scrollHeight > slide.clientHeight + 1 || slide.scrollWidth > slide.clientWidth + 1;
-          for (let zoom = 0.95; zoom >= 0.3 && overflows(); zoom -= 0.05) {
-            slide.style.setProperty("zoom", zoom.toFixed(2), "important");
-            slide.style.setProperty("width", 1120 / zoom + "px", "important");
-            slide.style.setProperty("height", 630 / zoom + "px", "important");
-          }
-        });
-      }
-
-      // 1 ページに収まらない囲みは途中で分ける（次のページへ送ると、見出しだけのページができる）
-      function splitLongBlocks() {
-        const limit = 520;
-        all(".code-block-wrapper, .callout, .lecture-render-root table").forEach((el) => {
-          if (el.offsetHeight > limit) el.style.breakInside = "auto";
-        });
-        all(".mermaid-container svg").forEach((svg) => {
-          svg.style.setProperty("max-height", "235mm", "important");
-        });
-      }
-
-      // 背景色のあるテーマは、用紙の余白まで塗る
       function fillPageBackground() {
-        const color = getComputedStyle(root).backgroundColor;
-        if (/^rgba\(.*, 0\)$/.test(color) || color === "rgb(255, 255, 255)") return;
         const style = document.createElement("style");
-        style.textContent =
-          "@page { margin: 0; } html, body.mode-document { background: " + color + " !important; }" +
-          "body.mode-document .lecture-render-root.lecture-render-root.lecture-render-root {" +
-          " width: auto; max-width: none !important; padding: 16mm 18mm !important; border: none !important;" +
-          " border-radius: 0 !important; -webkit-box-decoration-break: clone; box-decoration-break: clone; }";
+        style.textContent = pageBackgroundCss(
+          root,
+          "body.mode-document .lecture-render-root.lecture-render-root.lecture-render-root"
+        );
         document.body.append(style);
       }
 
@@ -90,13 +40,9 @@
         await document.fonts.ready;
         await Promise.all(Array.from(document.images, (img) => img.decode().catch(() => {})));
         if (!root) return;
-        fitWidths();
-        if (document.body.classList.contains("mode-slide")) {
-          fitSlides();
-        } else {
-          splitLongBlocks();
-          fillPageBackground();
-        }
+        const isSlide = document.body.classList.contains("mode-slide");
+        fitForPrint(root, isSlide);
+        if (!isSlide) fillPageBackground();
       }
       window.addEventListener("load", prepare);
     })();

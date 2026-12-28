@@ -90,6 +90,15 @@
   background: transparent !important;
 }
 
+/* ---- フッター ---- */
+.lecture-render-root .lecture-slide.lecture-slide .slide-footer {
+  gap: 24px;
+}
+.lecture-render-root .lecture-slide.lecture-slide .slide-footer > span:last-child {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 /* ---- カラム分割（<!-- column -->） ---- */
 .lecture-render-root .lecture-slide.lecture-slide .slide-columns {
   display: grid;
@@ -151,10 +160,10 @@
   width: var(--bg-split, 50%);
 }
 .lecture-render-root .lecture-slide.lecture-slide.bg-split-left {
-  padding-left: calc(1120px * var(--bg-split-ratio, 0.5) + 36px) !important;
+  padding-left: calc(var(--slide-width, 1120px) * var(--bg-split-ratio, 0.5) + 36px) !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide.bg-split-right {
-  padding-right: calc(1120px * var(--bg-split-ratio, 0.5) + 36px) !important;
+  padding-right: calc(var(--slide-width, 1120px) * var(--bg-split-ratio, 0.5) + 36px) !important;
 }
 
 @media print {
@@ -184,11 +193,11 @@
   padding-right: 80px !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover="left"] {
-  padding-left: calc(1120px * var(--bg-split-ratio, 0.45) + 56px) !important;
+  padding-left: calc(var(--slide-width, 1120px) * var(--bg-split-ratio, 0.45) + 56px) !important;
   padding-right: 56px !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide[data-cover="right"] {
-  padding-right: calc(1120px * var(--bg-split-ratio, 0.45) + 56px) !important;
+  padding-right: calc(var(--slide-width, 1120px) * var(--bg-split-ratio, 0.45) + 56px) !important;
   padding-left: 64px !important;
 }
 .lecture-render-root .lecture-slide.lecture-slide.lecture-title-slide .slide-footer {

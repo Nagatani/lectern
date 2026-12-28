@@ -144,11 +144,15 @@ pub fn detect_chromium_binary() -> Option<PathBuf> {
 
 /// はみ出しの調整など、PDF にするときだけ必要なスタイルとスクリプトを加える
 fn prepare_for_pdf(html: &str) -> String {
-    let addition = include_str!("../assets/export/pdf-prepare.html").replacen(
-        "@@print_css@@",
-        include_str!("../assets/export/print.css"),
-        1,
-    );
+    let print_fit =
+        include_str!("../assets/export/print-fit.js").replace("export function", "function");
+    let addition = include_str!("../assets/export/pdf-prepare.html")
+        .replacen(
+            "@@print_css@@",
+            include_str!("../assets/export/print.css"),
+            1,
+        )
+        .replacen("@@print_fit@@", &print_fit, 1);
     match html.rfind("</body>") {
         Some(at) => format!("{}{}{}", &html[..at], addition, &html[at..]),
         None => format!("{html}{addition}"),
