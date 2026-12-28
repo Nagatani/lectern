@@ -1614,6 +1614,10 @@ body.is-resizing * {
   padding-left: 0.4rem !important;
 }
 
+/* 混ざっている通常の項目は、「•」がリストの外へ出ないように字下げする */
+.lecture-render-root ul:has(> li > input.task-list-checkbox) > li:not(:has(> input.task-list-checkbox)) {
+  margin-left: 1.3em;
+}
 .lecture-render-root li:has(> input.task-list-checkbox) {
   list-style: none !important;
   padding-left: 0 !important;
