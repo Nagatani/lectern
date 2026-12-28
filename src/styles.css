@@ -1292,6 +1292,11 @@ body.is-resizing * {
   overflow-wrap: anywhere;
 }
 
+/* 表の中では、列の幅が 1 文字分まで縮まないようにする */
+.lecture-render-root table :is(a, code:not(pre code)) {
+  overflow-wrap: break-word;
+}
+
 .lecture-doc-header {
   border-bottom: 2px solid var(--brand);
   padding-bottom: 16px;

@@ -385,7 +385,6 @@ body.mode-document .lecture-render-root[data-lecture-theme="handout"],
   border: 1px solid #d4d7dd !important;
   background-color: #eceef2 !important;
   color: #2c353d !important;
-  overflow-wrap: anywhere;
   border-radius: 4px !important;
   padding: 0.3em 0.4em 0.1em !important;
   margin: 0 0.15em;

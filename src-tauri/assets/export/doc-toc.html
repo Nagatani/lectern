@@ -24,10 +24,12 @@
 
       let isOpen = false;
       function setOpen(open) {
+        const hadFocus = drawer.contains(document.activeElement);
         isOpen = open;
         drawer.hidden = !open;
         toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
         toggleBtn.classList.toggle("is-open", open);
+        if (!open && hadFocus) toggleBtn.focus({ preventScroll: true });
       }
 
       headings.forEach(function (heading, idx) {
@@ -79,7 +81,7 @@
         const target = e.target;
         if (
           target &&
-          (target.tagName === "INPUT" ||
+          ((target.tagName === "INPUT" && target.type !== "checkbox" && target.type !== "radio") ||
             target.tagName === "TEXTAREA" ||
             target.tagName === "SELECT" ||
             target.isContentEditable)

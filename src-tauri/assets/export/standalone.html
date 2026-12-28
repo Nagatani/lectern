@@ -353,6 +353,9 @@
     .lecture-render-root :is(a, code:not(pre code)) {
       overflow-wrap: anywhere;
     }
+    .lecture-render-root table :is(a, code:not(pre code)) {
+      overflow-wrap: break-word;
+    }
     .slide-footer {
       margin-top: auto;
       padding-top: 10px;
@@ -433,6 +436,10 @@
       if (slides.length <= 1) return;
       // 表示中（画面の中央に最も近い）のスライド。スクロールやページ内リンクで動いた後も、見えている位置から送る
       function visibleSlide() {
+        // 画面より小さいスライドは、先頭や末尾では中央まで来ない
+        const page = document.documentElement;
+        if (window.scrollY <= 1) return 0;
+        if (window.scrollY + window.innerHeight >= page.scrollHeight - 1) return slides.length - 1;
         const middle = window.innerHeight / 2;
         let best = 0;
         let bestDistance = Infinity;
@@ -446,19 +453,16 @@
         });
         return best;
       }
-      // なめらかなスクロールの途中で続けて押されたときは、移動先から数える
+      // キーで続けて送るときは、移動先から数える（自分でスクロールしたら、見えている位置に戻す）
       let target = -1;
-      let targetTimer = null;
       function moveBy(step, behavior) {
         const from = target >= 0 ? target : visibleSlide();
         const next = Math.max(0, Math.min(slides.length - 1, from + step));
         target = next;
-        clearTimeout(targetTimer);
-        targetTimer = setTimeout(function () { target = -1; }, 700);
         slides[next].scrollIntoView({ behavior: behavior, block: "center" });
         announceSlide(next);
       }
-      ["wheel", "touchstart", "mousedown", "hashchange"].forEach(function (type) {
+      ["wheel", "touchstart", "mousedown", "hashchange", "resize"].forEach(function (type) {
         window.addEventListener(type, function () { target = -1; }, { passive: true });
       });
       function announceSlide(idx) {
@@ -473,6 +477,7 @@
         if (el && ((el.tagName === "INPUT" && el.type !== "checkbox") || el.tagName === "TEXTAREA" || el.tagName === "SELECT")) return;
         const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         const behavior = reduceMotion ? "auto" : "smooth";
+        if (["ArrowUp", "ArrowDown", "Home", "End", " "].includes(e.key)) target = -1;
         if (e.key === "ArrowRight" || e.key === "PageDown") {
           e.preventDefault();
           moveBy(1, behavior);
