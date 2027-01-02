@@ -408,10 +408,15 @@ async fn create_markdown_file(
     workspace_path: String,
     file_name: Option<String>,
     initial_content: Option<String>,
+    template_root: Option<String>,
 ) -> Result<Option<String>, String> {
+    let template_root = template_root
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(Path::new);
     // もし file_name が直接渡された場合はその名前で作成、渡されない場合は OS 標準の保存ダイアログを開く
     if let Some(name) = file_name.filter(|s| !s.trim().is_empty()) {
-        let created = create_new_markdown(Path::new(&workspace_path), &name)?;
+        let created = create_new_markdown(Path::new(&workspace_path), &name, template_root)?;
         if let Some(content) = initial_content {
             write_file_utf8(&created, &content)?;
         }
@@ -441,11 +446,18 @@ async fn create_markdown_file(
             .and_then(|s| s.to_str())
             .unwrap_or("新規講義資料");
 
-        fs_ops::new_lecture_template(stem, &fs_ops::today_local_ymd())
+        fs_ops::new_lecture_content(template_root, stem)?
     };
 
     write_file_utf8(&target_path, &content_to_write)?;
     Ok(Some(target_path.to_string_lossy().to_string()))
+}
+
+/// 新規作成のひな形のパスを返す（まだなければ作る）
+#[tauri::command]
+fn ensure_lecture_template(workspace_path: String) -> Result<String, String> {
+    fs_ops::ensure_lecture_template(Path::new(&workspace_path))
+        .map(|path| path.to_string_lossy().to_string())
 }
 
 /// 「別名で保存」用の保存ダイアログ（書き込みはフロントエンドが行う）
@@ -1301,6 +1313,8 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let new_file = MenuItemBuilder::with_id("file:new", "新規作成...")
         .accelerator("CmdOrCtrl+N")
         .build(app)?;
+    let edit_template =
+        MenuItemBuilder::with_id("file:edit-template", "新規作成のひな形を編集...").build(app)?;
     let open_folder = MenuItemBuilder::with_id("file:open-folder", "フォルダを開く...")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
@@ -1350,6 +1364,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     #[allow(unused_mut)]
     let mut file_sub = SubmenuBuilder::new(app, "ファイル")
         .item(&new_file)
+        .item(&edit_template)
         .item(&open_folder)
         .item(&recent_submenu)
         .item(&quick_open)
@@ -1714,6 +1729,7 @@ pub fn run() {
             pick_workspace_folder,
             pick_image_file,
             save_pasted_image,
+            ensure_lecture_template,
             list_workspace_files,
             read_markdown_file,
             read_markdown_file_with_meta,

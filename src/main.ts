@@ -2006,6 +2006,7 @@ function setupFileExplorer(): FileExplorerController {
         workspacePath: parentDir,
         fileName,
         initialContent: null,
+        templateRoot: state.workspacePath,
       });
       if (created) await releasePathForNewFile(created);
       return created;
@@ -2552,6 +2553,7 @@ async function createNewFileFlow(): Promise<void> {
       workspacePath: state.workspacePath,
       fileName: null,
       initialContent: null,
+      templateRoot: state.workspacePath,
     });
     if (!createdPath) {
       setStatus("新規ファイルの作成をキャンセルしました");
@@ -2569,6 +2571,23 @@ async function createNewFileFlow(): Promise<void> {
     setStatus(`新規ファイルを作成しました: ${displayName}`);
   } catch (err) {
     reportError("ファイルを作成できませんでした", err);
+  }
+}
+
+/** 作業フォルダのひな形を開く。まだなければ、内蔵のひな形をもとに作る */
+async function editTemplateFlow(): Promise<void> {
+  if (!state.workspacePath) {
+    showActionToast("ひな形を編集できません", "先に、ひな形を使うフォルダを開いてください。");
+    return;
+  }
+  try {
+    const path = await invoke<string>("ensure_lecture_template", { workspacePath: state.workspacePath });
+    await refreshFileList();
+    if (await openFile(path, basenameFromPath(path))) {
+      setStatus("このフォルダの新規作成のひな形を開きました（{{title}} は題名、{{date}} は作成日になります）");
+    }
+  } catch (err) {
+    reportError("ひな形を開けませんでした", err);
   }
 }
 
@@ -2966,15 +2985,19 @@ async function exportFileForBatch(
   return { outputPath: res.output_path, warnings };
 }
 
+/** 新規作成のひな形の置き場所（作業フォルダからの相対パス。`fs_ops.rs` と同じ） */
+const LECTURE_TEMPLATE_PATH = "templates/new_lecture.md";
+
 function openBatchExport(dirPath: string): void {
   if (!batchExport) {
     const dialog = document.getElementById("modal-batch-export") as HTMLDialogElement | null;
     if (!dialog) return;
     batchExport = setupBatchExport(dialog, {
       listFiles: async (dir, recursive) =>
-        (await invoke<Array<{ path: string; relPath: string }>>("list_markdown_files", { dir, recursive })).map(
-          (f) => ({ path: f.path, relPath: f.relPath })
-        ),
+        (await invoke<Array<{ path: string; relPath: string }>>("list_markdown_files", { dir, recursive }))
+          // 新規作成のひな形は資料ではない
+          .filter((f) => !samePath(f.path, `${state.workspacePath}/${LECTURE_TEMPLATE_PATH}`))
+          .map((f) => ({ path: f.path, relPath: f.relPath })),
       pickOutputFolder: async (current) => invoke<string | null>("pick_output_folder", { currentPath: current }),
       exportOne: exportFileForBatch,
       hasUnsavedTabs: () => state.isDirty || (editorTabBar?.getTabs().some((t) => t.isDirty) ?? false),
@@ -4634,6 +4657,9 @@ async function setupNativeMenuListener(): Promise<void> {
       switch (action) {
         case "file:new":
           void createNewFileFlow();
+          break;
+        case "file:edit-template":
+          void editTemplateFlow();
           break;
         case "file:open-folder":
           void openFolderFlow();

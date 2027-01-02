@@ -89,7 +89,7 @@ pub fn resolve_default_workspace() -> PathBuf {
     let user_ws = home.join("Documents").join("Lectern");
     if !user_ws.exists() {
         let _ = fs::create_dir_all(&user_ws);
-        let _ = create_new_markdown(&user_ws, "01_welcome_lecture.md");
+        let _ = create_new_markdown(&user_ws, "01_welcome_lecture.md", None);
     }
     user_ws
 }
@@ -438,7 +438,81 @@ fn frontmatter_value(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<PathBuf, String> {
+/// 新規作成のひな形の置き場所（作業フォルダからの相対パス）
+pub const LECTURE_TEMPLATE_PATH: [&str; 2] = ["templates", "new_lecture.md"];
+
+fn lecture_template_path(workspace: &Path) -> PathBuf {
+    workspace.join(LECTURE_TEMPLATE_PATH.iter().collect::<PathBuf>())
+}
+
+/// 新規ファイルの内容。作業フォルダにひな形があればそれを、なければ内蔵のものを使う
+pub fn new_lecture_content(workspace: Option<&Path>, title: &str) -> Result<String, String> {
+    let date = today_local_ymd();
+    match workspace.map(lecture_template_path).filter(|p| p.is_file()) {
+        Some(path) => {
+            let template = read_file_utf8(&path)
+                .map_err(|e| format!("ひな形 ({}) を使えません: {}", path.display(), e))?;
+            Ok(fill_lecture_template(&template, title, &date))
+        }
+        None => Ok(new_lecture_template(title, &date)),
+    }
+}
+
+/// ひな形の `{{title}}` と `{{date}}` を置き換える。
+/// フロントマターの中の題名は、記号を含んでいても正しく読まれるように書く
+fn fill_lecture_template(template: &str, title: &str, date: &str) -> String {
+    const TITLE: &str = "{{title}}";
+    let mut out = String::with_capacity(template.len() + title.len());
+    let mut in_frontmatter = false;
+    for (i, line) in template.split_inclusive('\n').enumerate() {
+        if line.trim_end() == "---" {
+            in_frontmatter = i == 0;
+        }
+        let line = line.replace("{{date}}", date);
+        let field = line
+            .split_once(':')
+            .filter(|(_, value)| in_frontmatter && value.contains(TITLE));
+        let Some((key, rest)) = field else {
+            out.push_str(&line.replace(TITLE, title));
+            continue;
+        };
+        let value = rest.trim();
+        let filled = if value.starts_with('"') {
+            value.replace(TITLE, &title.replace('\\', "\\\\").replace('"', "\\\""))
+        } else if value.starts_with('\'') {
+            value.replace(TITLE, &title.replace('\'', "''"))
+        } else if value.contains(" #") {
+            value.replace(TITLE, title)
+        } else {
+            frontmatter_value(&value.replace(TITLE, title))
+        };
+        out.push_str(&format!(
+            "{key}: {filled}{}",
+            &rest[rest.trim_end().len()..]
+        ));
+    }
+    out
+}
+
+/// 新規作成のひな形のパスを返す。まだなければ、内蔵のひな形をもとに作る
+pub fn ensure_lecture_template(workspace: &Path) -> Result<PathBuf, String> {
+    let path = lecture_template_path(workspace);
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)
+                .map_err(|e| format!("フォルダを作成できません ({}): {}", dir.display(), e))?;
+        }
+        write_file_utf8(&path, &new_lecture_template("{{title}}", "{{date}}"))?;
+    }
+    Ok(path)
+}
+
+/// 新しい Markdown ファイルを作る。`template_root` は、ひな形を探す作業フォルダ
+pub fn create_new_markdown(
+    workspace_path: &Path,
+    file_name: &str,
+    template_root: Option<&Path>,
+) -> Result<PathBuf, String> {
     let clean_name = file_name.trim().trim_start_matches(['/', '\\']);
     if clean_name.is_empty() {
         return Err("ファイル名が空です".to_string());
@@ -460,9 +534,7 @@ pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<Pat
         .and_then(|s| s.to_str())
         .unwrap_or("新規講義資料");
 
-    let initial_template = new_lecture_template(stem, &today_local_ymd());
-
-    write_file_utf8(&target_path, &initial_template)?;
+    write_file_utf8(&target_path, &new_lecture_content(template_root, stem)?)?;
     Ok(target_path)
 }
 
@@ -765,6 +837,45 @@ mod tests {
     }
 
     #[test]
+    fn new_files_use_the_template_of_the_workspace() {
+        let tmp = make_temp_dir("template");
+        let sub = tmp.join("week1");
+        fs::create_dir_all(&sub).unwrap();
+        let read = |p: PathBuf| fs::read_to_string(p).unwrap();
+
+        let builtin = read(create_new_markdown(&sub, "a", Some(&tmp)).unwrap());
+        assert!(builtin.contains("講義科目名"));
+
+        // 内蔵のひな形を書き出したものからも、同じ題名の資料ができる
+        let path = ensure_lecture_template(&tmp).unwrap();
+        assert_eq!(path, tmp.join("templates").join("new_lecture.md"));
+        let title = "演習 #1 \"導入\"";
+        let md = new_lecture_content(Some(&tmp), title).unwrap();
+        assert!(!md.contains("{{"), "{md}");
+        let compiled = crate::converter::compile_lecture_markdown(&md, "document");
+        assert_eq!(compiled.title, title);
+
+        fs::write(&path, "\u{FEFF}---\r\ntitle: {{title}}\r\ncourse: 情報: {{title}}\r\ndate: {{date}}\r\n---\r\n\r\n# {{title}}\r\n---\r\nx: {{title}}\r\n").unwrap();
+        assert_eq!(
+            ensure_lecture_template(&tmp).unwrap(),
+            path,
+            "kept as it is"
+        );
+        let md = read(create_new_markdown(&sub, "第2回: 探索", Some(&tmp)).unwrap());
+        let today = today_local_ymd();
+        assert_eq!(
+            md,
+            format!("---\r\ntitle: \"第2回: 探索\"\r\ncourse: \"情報: 第2回: 探索\"\r\ndate: {today}\r\n---\r\n\r\n# 第2回: 探索\r\n---\r\nx: 第2回: 探索\r\n")
+        );
+
+        fs::write(&path, b"\x83\x65").unwrap();
+        let err = create_new_markdown(&sub, "b", Some(&tmp)).unwrap_err();
+        assert!(err.contains("ひな形"), "{err}");
+        assert!(!sub.join("b.md").exists());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn new_lecture_template_uses_given_title_and_date() {
         let t = new_lecture_template("第3回 グラフ探索", "2026-12-06");
         assert!(t.starts_with("---\ncourse: 講義科目名\ntitle: 第3回 グラフ探索\n"));
@@ -1023,7 +1134,7 @@ mod tests {
     #[test]
     fn new_file_keeps_an_upper_case_extension() {
         let tmp = make_temp_dir("upper_ext");
-        let created = create_new_markdown(&tmp, "NOTE.MD").unwrap();
+        let created = create_new_markdown(&tmp, "NOTE.MD", None).unwrap();
         assert_eq!(created.file_name().unwrap(), "NOTE.MD");
         let _ = fs::remove_dir_all(&tmp);
     }
