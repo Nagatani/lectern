@@ -157,3 +157,23 @@ test("the original location of an untitled document and the reason for a theme c
   assert.equal(next.listBackups()[0][1].originalPath, "/w/a.md");
   assert.equal(next.loadSession()?.tabs[0].themeFor, "handout");
 });
+
+test("each folder keeps its own tabs, and the oldest folders are forgotten", () => {
+  const store = memoryStore();
+  const s = new SessionStore(store);
+  const session = (dir: string, file: string) => ({
+    workspacePath: dir,
+    tabs: [{ filePath: `${dir}/${file}`, selectionStart: 5, selectionEnd: 5, scrollTop: 0, slideIndex: 0 }],
+    activePath: `${dir}/${file}`,
+  });
+  s.saveSession(session("/a", "old.md"));
+  s.saveSession(session("/b", "b.md"));
+  s.saveSession(session("/a", "new.md"));
+  const next = new SessionStore(store);
+  assert.equal(next.loadWorkspaceSession("/a/")?.activePath, "/a/new.md");
+  assert.equal(next.loadWorkspaceSession("/b")?.tabs[0].selectionStart, 5);
+  assert.equal(next.loadWorkspaceSession("/c"), null);
+  for (let i = 0; i < 9; i++) s.saveSession(session(`/x${i}`, "x.md"));
+  assert.equal(s.loadWorkspaceSession("/b"), null);
+  assert.notEqual(s.loadWorkspaceSession("/a"), null);
+});

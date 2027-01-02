@@ -12,6 +12,9 @@ import type { KeyValueStore } from "./export-history";
 import type { RenderMode } from "./render-mode";
 
 export const SESSION_STORAGE_KEY = "lectern-session";
+/** フォルダごとの作業状態（最近使った順） */
+export const WORKSPACE_SESSIONS_STORAGE_KEY = "lectern-workspace-sessions";
+const MAX_WORKSPACE_SESSIONS = 10;
 export const BACKUP_STORAGE_KEY = "lectern-unsaved-backups";
 
 export interface SessionTab {
@@ -63,32 +66,36 @@ function toNonNegativeInt(v: unknown): number {
 export function parseSession(raw: string | null): SessionState | null {
   if (!raw) return null;
   try {
-    const obj = JSON.parse(raw) as Record<string, unknown>;
-    if (!obj || typeof obj.workspacePath !== "string" || !Array.isArray(obj.tabs)) return null;
-    const tabs: SessionTab[] = [];
-    for (const t of obj.tabs as unknown[]) {
-      if (!t || typeof t !== "object") continue;
-      const r = t as Record<string, unknown>;
-      if (typeof r.filePath !== "string" || r.filePath === "") continue;
-      tabs.push({
-        filePath: r.filePath,
-        selectionStart: toNonNegativeInt(r.selectionStart),
-        selectionEnd: toNonNegativeInt(r.selectionEnd),
-        scrollTop: toNonNegativeInt(r.scrollTop),
-        slideIndex: toNonNegativeInt(r.slideIndex),
-        ...(r.mode === "document" || r.mode === "slide" ? { mode: r.mode } : {}),
-        ...(typeof r.theme === "string" && r.theme ? { theme: r.theme } : {}),
-        ...(typeof r.themeFor === "string" && r.themeFor ? { themeFor: r.themeFor } : {}),
-      });
-    }
-    return {
-      workspacePath: obj.workspacePath,
-      tabs,
-      activePath: typeof obj.activePath === "string" ? obj.activePath : null,
-    };
+    return sessionFrom(JSON.parse(raw));
   } catch {
     return null;
   }
+}
+
+function sessionFrom(value: unknown): SessionState | null {
+  const obj = value as Record<string, unknown> | null;
+  if (!obj || typeof obj.workspacePath !== "string" || !Array.isArray(obj.tabs)) return null;
+  const tabs: SessionTab[] = [];
+  for (const t of obj.tabs as unknown[]) {
+    if (!t || typeof t !== "object") continue;
+    const r = t as Record<string, unknown>;
+    if (typeof r.filePath !== "string" || r.filePath === "") continue;
+    tabs.push({
+      filePath: r.filePath,
+      selectionStart: toNonNegativeInt(r.selectionStart),
+      selectionEnd: toNonNegativeInt(r.selectionEnd),
+      scrollTop: toNonNegativeInt(r.scrollTop),
+      slideIndex: toNonNegativeInt(r.slideIndex),
+      ...(r.mode === "document" || r.mode === "slide" ? { mode: r.mode } : {}),
+      ...(typeof r.theme === "string" && r.theme ? { theme: r.theme } : {}),
+      ...(typeof r.themeFor === "string" && r.themeFor ? { themeFor: r.themeFor } : {}),
+    });
+  }
+  return {
+    workspacePath: obj.workspacePath,
+    tabs,
+    activePath: typeof obj.activePath === "string" ? obj.activePath : null,
+  };
 }
 
 function parseBackup(value: unknown): BackupEntry | null {
@@ -176,9 +183,28 @@ export class SessionStore {
   saveSession(session: SessionState): void {
     try {
       this.store?.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+      const key = normalizePath(session.workspacePath);
+      const others = this.workspaceSessions().filter((s) => normalizePath(s.workspacePath) !== key);
+      const kept = [session, ...others].slice(0, MAX_WORKSPACE_SESSIONS);
+      this.store?.setItem(WORKSPACE_SESSIONS_STORAGE_KEY, JSON.stringify(kept));
     } catch {
       // ignore
     }
+  }
+
+  private workspaceSessions(): SessionState[] {
+    try {
+      const list: unknown = JSON.parse(this.store?.getItem(WORKSPACE_SESSIONS_STORAGE_KEY) ?? "[]");
+      return Array.isArray(list) ? list.map(sessionFrom).filter((s) => s !== null) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** 以前そのフォルダを開いていたときの作業状態 */
+  loadWorkspaceSession(workspacePath: string): SessionState | null {
+    const key = normalizePath(workspacePath);
+    return this.workspaceSessions().find((s) => normalizePath(s.workspacePath) === key) ?? null;
   }
 
   loadSession(): SessionState | null {

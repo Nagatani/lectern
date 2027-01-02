@@ -115,6 +115,7 @@ import {
   type ExportMode,
 } from "./export-history";
 import { openUserManualModal } from "./user-manual";
+import { createQuickOpen, type QuickOpenFile } from "./quick-open";
 
 // ============================================================================
 // Types matching Rust Backend structs
@@ -448,11 +449,9 @@ function showActionToast(title: string, message: string, opts: ActionToastOption
 
   const isError = opts.variant === "error";
   const toastKey = `${title}\n${message}`;
-  // 同じエラーが続いたときに、通知が積み重ならないようにする
-  if (isError) {
-    for (const old of elToastRegion.querySelectorAll<HTMLElement>(".toast-item.is-error")) {
-      if (old.dataset.key === toastKey) old.remove();
-    }
+  // 同じ通知が続いたときに、積み重ならないようにする
+  for (const old of elToastRegion.querySelectorAll<HTMLElement>(".toast-item")) {
+    if (old.dataset.key === toastKey) old.remove();
   }
   const toast = document.createElement("div");
   toast.dataset.key = toastKey;
@@ -1221,6 +1220,16 @@ function basenameFromPath(p: string): string {
   return idx >= 0 ? norm.slice(idx + 1) : norm;
 }
 
+/** `baseDir` からの相対パスを、`..` を含まないパスにする */
+function resolveRelativePath(baseDir: string, relative: string): string {
+  const parts = normalizePathForCompare(baseDir).split("/");
+  for (const part of relative.replace(/\\/g, "/").split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return parts.join("/");
+}
+
 function clearCurrentOpenFile(): void {
   state.currentFilePath = "";
   state.currentFileName = "";
@@ -1691,6 +1700,9 @@ let workspaceRequest = 0;
  * 作業フォルダを切り替える。未保存の変更を処理できなかったときや、フォルダを読み込めないときは、
  * 今のフォルダとタブをそのまま残して false を返す
  */
+/** 実際に始めた切り替えの番号。途中で別のフォルダへ切り替えられたら、古い方の復元をやめる */
+let switchTurn = 0;
+
 async function switchWorkspace(
   dirPath: string,
   opts: { autoOpen?: boolean; onUnavailable?: () => void } = {}
@@ -1712,11 +1724,28 @@ async function switchWorkspace(
     setStatus("フォルダの切り替えを中止しました");
     return false;
   }
+  if (request !== workspaceRequest) return false;
+  const turn = ++switchTurn;
+  const isCurrent = (): boolean => turn === switchTurn;
+  // 閉じる前のタブの並びを、次にこのフォルダを開くときのために残す
+  const session = currentSession();
+  if (session) sessionStore.saveSession(session);
   openRequest++;
-  editorTabBar?.clearAllTabs();
-  clearAllAutoSaveTimers();
-  clearCurrentOpenFile();
-  const ok = await loadWorkspace(dirPath, { autoOpen: opts.autoOpen });
+  restoringSession = true;
+  let ok = false;
+  try {
+    editorTabBar?.clearAllTabs();
+    closedTabs.length = 0;
+    clearAllAutoSaveTimers();
+    clearCurrentOpenFile();
+    ok = await loadWorkspace(dirPath, { autoOpen: false });
+    if (ok && isCurrent()) await restoreTabs(sessionStore.loadWorkspaceSession(dirPath), isCurrent);
+    if (ok && isCurrent() && !state.currentFilePath && opts.autoOpen !== false) await openFirstMarkdownInWorkspace();
+  } finally {
+    if (isCurrent()) restoringSession = false;
+  }
+  if (!isCurrent()) return false;
+  if (ok) persistSession();
   workspaceSearch?.refresh();
   return ok;
 }
@@ -1786,6 +1815,131 @@ function reportUnsavedState(): void {
   void invoke("set_unsaved_state", { unsaved }).catch(() => {});
 }
 
+/** 閉じたタブ（最後に閉じたものが末尾）。内容は開き直すときにディスクから読む */
+const closedTabs: Array<Pick<EditorTabDocument, "filePath" | "fileName" | "selectionStart" | "selectionEnd" | "scrollTop" | "slideIndex">> = [];
+const MAX_CLOSED_TABS = 20;
+
+function rememberClosedTab(tab: EditorTabDocument): void {
+  const { filePath, fileName, selectionStart, selectionEnd, scrollTop, slideIndex } = tab;
+  closedTabs.push({ filePath, fileName, selectionStart, selectionEnd, scrollTop, slideIndex });
+  if (closedTabs.length > MAX_CLOSED_TABS) closedTabs.shift();
+}
+
+async function reopenClosedTab(): Promise<void> {
+  let closed = closedTabs.pop();
+  while (closed && editorTabBar?.findTabByPath(closed.filePath)) closed = closedTabs.pop();
+  if (!closed) {
+    showActionToast("開き直せるタブはありません", "このフォルダで閉じたタブを、新しいものから順に開き直せます。");
+    return;
+  }
+  const { filePath, fileName, ...position } = closed;
+  if (!(await openFile(filePath, fileName))) return;
+  const tab = editorTabBar?.findTabByPath(filePath);
+  if (!tab || editorTabBar?.getActiveTab()?.id !== tab.id) return;
+  Object.assign(tab, position);
+  await applyActiveTab(tab);
+  elEditor.focus({ preventScroll: true });
+}
+
+/** 最近開いたファイル（新しいものが先頭）。素早く開く画面の並び順に使う */
+let recentFiles: string[] = [];
+
+function rememberRecentFile(): void {
+  const path = editorTabBar?.getActiveTab()?.filePath;
+  if (!path || recentFiles[0] === path) return;
+  recentFiles = [path, ...recentFiles.filter((p) => p !== path)].slice(0, 50);
+}
+
+const elPreviewEmpty = document.getElementById("preview-empty");
+
+/** 開いている資料がないときは、次にできることをプレビューの場所に示す */
+function updateEmptyState(): void {
+  if (elPreviewEmpty) elPreviewEmpty.hidden = !state.workspacePath || (editorTabBar?.getTabs().length ?? 0) > 0;
+}
+
+/** 「フォルダを開く」と最近開いたフォルダのメニュー */
+function setupOpenMenu(): void {
+  const menu = document.getElementById("open-menu");
+  const button = document.getElementById("btn-open-menu");
+  if (!menu || !button) return;
+  const addItem = (label: string, detail: string, run: () => void): void => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "export-menu-item";
+    item.setAttribute("role", "menuitem");
+    const text = document.createElement("span");
+    text.className = "export-menu-label";
+    text.textContent = label;
+    if (detail) {
+      const small = document.createElement("small");
+      small.className = "export-menu-detail";
+      small.textContent = detail;
+      small.title = detail;
+      text.append(small);
+    }
+    item.append(text);
+    item.addEventListener("click", () => {
+      (menu as HTMLElement).hidePopover();
+      run();
+    });
+    menu.append(item);
+  };
+  menu.addEventListener("beforetoggle", (ev) => {
+    if ((ev as ToggleEvent).newState !== "open") return;
+    menu.replaceChildren();
+    addItem("フォルダを開く...", "", () => void openFolderFlow());
+    const others = recentWorkspaces.filter((p) => !samePath(p, state.workspacePath));
+    if (others.length === 0) return;
+    const separator = document.createElement("div");
+    separator.className = "export-menu-separator";
+    separator.setAttribute("role", "separator");
+    menu.append(separator);
+    for (const path of others) addItem(basenameFromPath(path), path, () => void openRecentWorkspacePath(path));
+  });
+  menu.addEventListener("toggle", (ev) => {
+    if ((ev as ToggleEvent).newState !== "open") return;
+    const rect = button.getBoundingClientRect();
+    menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+    menu.style.left = `${Math.round(Math.max(8, rect.left))}px`;
+    menu.querySelector("button")?.focus();
+  });
+  menu.addEventListener("keydown", moveMenuFocus);
+  elPreviewEmpty?.addEventListener("click", (ev) => {
+    const action = (ev.target as Element).closest<HTMLElement>("[data-empty-action]")?.dataset.emptyAction;
+    if (action === "new") void createNewFileFlow();
+    else if (action === "open") void openFolderFlow();
+    else if (action === "manual") openUserManualModal();
+  });
+}
+
+/** メニューの項目を ↑↓ で移動する */
+function moveMenuFocus(ev: KeyboardEvent): void {
+  if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+  ev.preventDefault();
+  const items = [...(ev.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>(".export-menu-item:not(:disabled)")];
+  const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+  items[(idx + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+}
+
+let quickOpen: ReturnType<typeof createQuickOpen> | null = null;
+
+function openQuickOpen(): void {
+  quickOpen ??= createQuickOpen({
+    listFiles: async () =>
+      state.workspacePath
+        ? await invoke<QuickOpenFile[]>("list_markdown_files", { dir: state.workspacePath, recursive: true })
+        : [],
+    getRecent: () => recentFiles,
+    onOpen: (file) => {
+      void openFile(file.path, basenameFromPath(file.path)).then((ok) => {
+        if (ok) elEditor.focus({ preventScroll: true });
+      });
+    },
+    onError: (err) => reportError("ファイルの一覧を読み込めませんでした", err),
+  });
+  quickOpen.open();
+}
+
 function setupEditorTabBar(): EditorTabBarController {
   return createEditorTabBar({
     container: elEditorTabsBar,
@@ -1812,8 +1966,11 @@ function setupEditorTabBar(): EditorTabBarController {
       autoSavePaused.delete(tab.id);
       cleanWhenMissing.delete(tab.id);
       if (isUntitledId(tab.id)) forgetTabState(tab.id);
+      else rememberClosedTab(tab);
     },
     onChange: () => {
+      updateEmptyState();
+      rememberRecentFile();
       reportUnsavedState();
       scheduleBackupAndSession();
     },
@@ -1882,6 +2039,10 @@ function setupFileExplorer(): FileExplorerController {
     onRevealInExplorer: async (targetPath) => {
       await revealInExplorer(targetPath);
     },
+    onUnsupportedFile: (entry) =>
+      showActionToast(`「${entry.name}」はエディタでは開けません`, "開けるのは Markdown（.md / .markdown）だけです。", {
+        actions: [{ label: "Finder / エクスプローラーで表示", onClick: () => void revealInExplorer(entry.path) }],
+      }),
     onStatus: (msg) => setStatus(msg),
     onError: reportError,
   });
@@ -1949,6 +2110,10 @@ function applyEntryRenamed(oldPath: string, newPath: string): void {
     }
   }
   sessionStore.renameBackup(oldPath, newPath, true);
+  for (const closed of closedTabs) {
+    const next = renamed(normalizeTabPath(closed.filePath));
+    if (next !== null) Object.assign(closed, { filePath: next, fileName: basenameFromPath(next) });
+  }
   const active = editorTabBar.handleEntryRenamed(oldPath, newPath, true);
   if (!active) return;
   state.currentFilePath = active.filePath;
@@ -1962,6 +2127,9 @@ function applyEntryDeleted(deletedPath: string, isDir: boolean): void {
   sessionStore.clearBackup(deletedPath, isDir);
   editorTabBar?.handleEntryDeleted(deletedPath, isDir);
   forgetTabState(normalizeTabPath(deletedPath), isDir);
+  const key = normalizeTabPath(deletedPath);
+  const gone = (p: string): boolean => normalizeTabPath(p) === key || normalizeTabPath(p).startsWith(key + "/");
+  for (let i = closedTabs.length - 1; i >= 0; i--) if (gone(closedTabs[i].filePath)) closedTabs.splice(i, 1);
 }
 
 // ============================================================================
@@ -1979,15 +2147,21 @@ const SESSION_SAVE_MAX_WAIT_MS = 5000;
 
 function persistSession(): void {
   if (!editorTabBar || !state.workspacePath || restoringSession || quitting) return;
-  editorTabBar.updateActiveSnapshot(captureEditorSnapshot());
-  const allTabs = editorTabBar.getTabs();
-  for (const tab of allTabs) {
+  const session = currentSession();
+  for (const tab of editorTabBar.getTabs()) {
     if (tab.isDirty) {
       sessionStore.setBackup(tab.id, tab.content, fileMtimes.get(tab.id), Date.now(), tab.originalPath);
     }
   }
-  const tabs = allTabs.filter((t) => t.filePath);
-  const session: SessionState = {
+  if (session) sessionStore.saveSession(session);
+}
+
+/** 開いているタブと、それぞれの位置・表示の状態 */
+function currentSession(): SessionState | null {
+  if (!editorTabBar || !state.workspacePath || restoringSession) return null;
+  editorTabBar.updateActiveSnapshot(captureEditorSnapshot());
+  const tabs = editorTabBar.getTabs().filter((t) => t.filePath);
+  return {
     workspacePath: state.workspacePath,
     tabs: tabs.map((t) => ({
       filePath: t.filePath,
@@ -2001,7 +2175,6 @@ function persistSession(): void {
     })),
     activePath: editorTabBar.getActiveTab()?.filePath ?? null,
   };
-  sessionStore.saveSession(session);
 }
 
 /** 編集が落ち着いたら、未保存内容のバックアップと開いているタブの一覧を保存する */
@@ -2021,46 +2194,55 @@ function samePath(a: string, b: string): boolean {
   return normalizeTabPath(a) === normalizeTabPath(b);
 }
 
-/** 前回開いていたタブ（カーソル・スクロール位置を含む）を開き直し、未保存の変更があれば復旧を提案する */
+/** 保存した作業状態のタブを、カーソル・スクロール位置を含めて開き直す */
+async function restoreTabs(session: SessionState | null, isCurrent: () => boolean = () => true): Promise<void> {
+  if (!editorTabBar) return;
+  if (session && samePath(session.workspacePath, state.workspacePath)) {
+    const missing: string[] = [];
+    for (const saved of session.tabs) {
+      if (!isCurrent()) return;
+      if (saved.mode) tabModes.set(normalizeTabPath(saved.filePath), saved.mode);
+      if (saved.theme) {
+        tabThemes.set(normalizeTabPath(saved.filePath), { theme: saved.theme, declared: saved.themeFor ?? null });
+      }
+      const name = basenameFromPath(saved.filePath);
+      if (!(await openFile(saved.filePath, name, { silentError: true }))) missing.push(name);
+    }
+    if (!isCurrent()) return;
+    if (missing.length > 0) {
+      setStatus(`前回開いていたファイルを開けませんでした: ${missing.join(", ")}`);
+      showActionToast("前回開いていたファイルが見つかりません", missing.join("\n"));
+    }
+    // タブを開くたびに直前のタブの位置が上書きされるため、すべて開いてからまとめて戻す
+    for (const saved of session.tabs) {
+      const tab = editorTabBar.findTabByPath(saved.filePath);
+      if (!tab) continue;
+      tab.selectionStart = saved.selectionStart;
+      tab.selectionEnd = saved.selectionEnd;
+      tab.scrollTop = saved.scrollTop;
+      tab.slideIndex = saved.slideIndex;
+    }
+    const target =
+      (session.activePath && editorTabBar.findTabByPath(session.activePath)) ||
+      editorTabBar.getActiveTab();
+    if (target) {
+      const current = editorTabBar.getActiveTab();
+      if (current && current.id !== target.id) {
+        // 現在のタブの位置は復元した値のまま残す（ライブのエディタ状態で上書きしない）
+        editorTabBar.activateTab(target.id, { ...current });
+      } else {
+        await applyActiveTab(target);
+      }
+    }
+  }
+}
+
+/** 起動時に、前回のタブを開き直し、未保存の変更があれば復旧を提案する */
 async function restoreSession(session: SessionState | null): Promise<void> {
   if (!editorTabBar) return;
   restoringSession = true;
   try {
-    if (session && samePath(session.workspacePath, state.workspacePath)) {
-      const missing: string[] = [];
-      for (const saved of session.tabs) {
-        if (saved.mode) tabModes.set(normalizeTabPath(saved.filePath), saved.mode);
-        if (saved.theme) {
-          tabThemes.set(normalizeTabPath(saved.filePath), { theme: saved.theme, declared: saved.themeFor ?? null });
-        }
-        const name = basenameFromPath(saved.filePath);
-        if (!(await openFile(saved.filePath, name, { silentError: true }))) missing.push(name);
-      }
-      if (missing.length > 0) {
-        setStatus(`前回開いていたファイルを開けませんでした: ${missing.join(", ")}`);
-      }
-      // タブを開くたびに直前のタブの位置が上書きされるため、すべて開いてからまとめて戻す
-      for (const saved of session.tabs) {
-        const tab = editorTabBar.findTabByPath(saved.filePath);
-        if (!tab) continue;
-        tab.selectionStart = saved.selectionStart;
-        tab.selectionEnd = saved.selectionEnd;
-        tab.scrollTop = saved.scrollTop;
-        tab.slideIndex = saved.slideIndex;
-      }
-      const target =
-        (session.activePath && editorTabBar.findTabByPath(session.activePath)) ||
-        editorTabBar.getActiveTab();
-      if (target) {
-        const current = editorTabBar.getActiveTab();
-        if (current && current.id !== target.id) {
-          // 現在のタブの位置は復元した値のまま残す（ライブのエディタ状態で上書きしない）
-          editorTabBar.activateTab(target.id, { ...current });
-        } else {
-          await applyActiveTab(target);
-        }
-      }
-    }
+    await restoreTabs(session);
     if (!state.currentFilePath) {
       await openFirstMarkdownInWorkspace();
     }
@@ -2234,6 +2416,7 @@ async function loadWorkspace(
     if (fileExplorer.getRootPath() !== workspacePath) return false;
     state.workspacePath = workspacePath;
     updateWindowTitle();
+    updateEmptyState();
     elWorkspacePathLabel.textContent = workspacePath;
     elWorkspacePathLabel.title = `${workspacePath} (クリックでFinder / エクスプローラー表示)`;
 
@@ -3064,14 +3247,7 @@ function setupExportMenu(): void {
     const kind = item.dataset.export as ExportKind | undefined;
     if (kind) void runExport(kind);
   });
-  exportMenu.addEventListener("keydown", (ev) => {
-    if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
-    ev.preventDefault();
-    const items = [...exportMenu.querySelectorAll<HTMLButtonElement>(".export-menu-item:not(:disabled)")];
-    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = items[(idx + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length];
-    next?.focus();
-  });
+  exportMenu.addEventListener("keydown", moveMenuFocus);
 }
 
 /** 現在のスライド（ドキュメント表示中はカーソル位置のスライド）から、既定のブラウザでスライドショーを開始する */
@@ -3333,7 +3509,15 @@ async function followLink(target: LinkTarget): Promise<void> {
     return;
   }
   if (target.kind === "unsupported") {
-    setStatus(`プレビューでは開けないリンクです: ${target.href || "（リンク先なし）"}`);
+    // 隣の資料へのリンクは、エディタのタブで開く
+    const file = /^(?![a-z][a-z0-9+.-]*:|\/)([^?#]+\.(?:md|markdown))(?:#.*)?$/i.exec(target.href)?.[1];
+    const baseDir = getCurrentBaseDir();
+    if (file && baseDir) {
+      const path = resolveRelativePath(baseDir, readablePath(file));
+      await openFile(path, basenameFromPath(path));
+      return;
+    }
+    showActionToast("このリンクはプレビューでは開けません", target.href || "リンク先が指定されていません");
     return;
   }
   if (target.id === "") {
@@ -3344,7 +3528,7 @@ async function followLink(target: LinkTarget): Promise<void> {
   const id = CSS.escape(target.id);
   const dest = elPreviewContent.querySelector<HTMLElement>(`[id="${id}"], a[name="${id}"]`);
   if (!dest) {
-    setStatus(`リンク先が見つかりません: #${target.id}`);
+    showActionToast("リンク先の見出しが見つかりません", `#${target.id}`);
     return;
   }
   const slide = dest.closest<HTMLElement>(".lecture-slide");
@@ -3467,7 +3651,11 @@ function bindEvents(): void {
     elEditorHighlight.scrollTop = elEditor.scrollTop;
     elEditorHighlight.scrollLeft = elEditor.scrollLeft;
     editorMarks.syncScroll();
+    scheduleBackupAndSession();
   });
+  // 編集せずに終了しても、最後に見ていた位置を次の起動で復元できるように残す
+  elEditor.addEventListener("keyup", scheduleBackupAndSession);
+  elEditor.addEventListener("click", scheduleBackupAndSession);
 
   elEditor.addEventListener("keyup", updateCursorPosIndicator);
   elEditor.addEventListener("click", updateCursorPosIndicator);
@@ -4230,6 +4418,12 @@ async function setupNativeMenuListener(): Promise<void> {
           void syncRecentWorkspacesToNativeMenu();
           setStatus("過去のフォルダ履歴をクリアしました");
           break;
+        case "file:quick-open":
+          openQuickOpen();
+          break;
+        case "file:reopen-tab":
+          void reopenClosedTab();
+          break;
         case "file:save":
           void saveCurrentFile();
           break;
@@ -4322,6 +4516,9 @@ async function setupNativeMenuListener(): Promise<void> {
           break;
         case "help:open-manual":
           openUserManualModal();
+          break;
+        case "help:shortcuts":
+          openUserManualModal("4.6 キーボードショートカット一覧");
           break;
         case "help:open-guide":
           modalHelp.returnValue = "";
@@ -4747,6 +4944,7 @@ async function initApp(): Promise<void> {
   );
   setupPaneLayoutAndResizers();
   setupExportMenu();
+  setupOpenMenu();
   setupWorkspaceSearch();
   setupHandoutDialog();
   document.getElementById("btn-start-slideshow")?.addEventListener("click", () => void startSlideshowFlow());
@@ -4779,8 +4977,11 @@ async function initApp(): Promise<void> {
       // 見つからない場合は履歴から取り除き、サンプルディレクトリへフォールバック
       removeRecentWorkspace(lastDir);
       await openDefaultWorkspace();
-      setStatus(
-        `前回開いていたフォルダ (${lastDir}) が見つからなかったため、サンプルフォルダを開きました`
+      setStatus(`前回開いていたフォルダ (${lastDir}) が見つからなかったため、サンプルフォルダを開きました`);
+      showActionToast(
+        "前回のフォルダが見つかりません",
+        "移動または削除された可能性があるため、サンプルフォルダを開きました。",
+        { path: lastDir, sticky: true, actions: [{ label: "フォルダを開く...", onClick: () => void openFolderFlow() }] }
       );
       await offerUnsavedRecovery();
       return;

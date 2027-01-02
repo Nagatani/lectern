@@ -32,6 +32,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_window_state::StateFlags;
 use themes::{list_available_themes, resolve_theme_css, save_custom_theme_file, ThemeInfo};
 
 struct RecentWorkspacesMenuState(Mutex<Vec<String>>);
@@ -1303,6 +1304,12 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let open_folder = MenuItemBuilder::with_id("file:open-folder", "フォルダを開く...")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
+    let quick_open = MenuItemBuilder::with_id("file:quick-open", "ファイル名で開く...")
+        .accelerator("CmdOrCtrl+Shift+P")
+        .build(app)?;
+    let reopen_tab = MenuItemBuilder::with_id("file:reopen-tab", "閉じたタブを開き直す")
+        .accelerator("CmdOrCtrl+Alt+T")
+        .build(app)?;
     let save_file = MenuItemBuilder::with_id("file:save", "保存")
         .accelerator("CmdOrCtrl+S")
         .build(app)?;
@@ -1345,6 +1352,8 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         .item(&new_file)
         .item(&open_folder)
         .item(&recent_submenu)
+        .item(&quick_open)
+        .item(&reopen_tab)
         .separator()
         .item(&save_file)
         .item(&save_as)
@@ -1539,8 +1548,11 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         MenuItemBuilder::with_id("help:open-manual", "ユーザーマニュアル...").build(app)?;
     let open_help =
         MenuItemBuilder::with_id("help:open-guide", "Markdown 記法ガイド").build(app)?;
+    let open_shortcuts =
+        MenuItemBuilder::with_id("help:shortcuts", "キーボードショートカット一覧").build(app)?;
     let help_submenu = SubmenuBuilder::new(app, "ヘルプ")
         .item(&open_manual)
+        .item(&open_shortcuts)
         .item(&open_help)
         .separator()
         .item(&check_update_help)
@@ -1629,6 +1641,11 @@ pub fn run() {
     builder
         .plugin(navigation_guard())
         .plugin(tauri_plugin_process::init())
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(RecentWorkspacesMenuState(Mutex::new(Vec::new())))
         .manage(AssetScopeState::default())

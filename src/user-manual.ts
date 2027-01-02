@@ -742,8 +742,9 @@ export function createUserManualViewer(): UserManualViewer {
         dialog.returnValue = "";
         dialog.showModal();
       }
-      if (sectionId) {
-        scrollToHeading(sectionId, "auto");
+      const heading = sectionId ? parsed.headings.find((h) => h.id === sectionId || h.text === sectionId) : undefined;
+      if (heading) {
+        scrollToHeading(heading.id, "auto");
       } else {
         updateActiveHeadingFromScroll();
       }

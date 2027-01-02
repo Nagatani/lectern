@@ -134,6 +134,8 @@
           <div class="sidebar-header">
             <span class="sidebar-title">ファイル</span>
             <div class="sidebar-actions">
+              <button type="button" id="btn-open-menu" class="btn btn-sm" popovertarget="open-menu" aria-haspopup="menu" title="フォルダを開く (Cmd+O / Ctrl+O)・最近開いたフォルダ">開く ▾</button>
+              <div id="open-menu" class="export-menu" popover role="menu" aria-label="フォルダを開く"></div>
               <button type="button" id="btn-parent-dir" class="btn btn-icon btn-sm" aria-label="親フォルダへ移動" title="上の階層（親ディレクトリ）へ移動">↑</button>
               <button type="button" id="btn-reveal-explorer" class="btn btn-icon btn-sm" aria-label="Finder / エクスプローラーで開く" title="現在のフォルダをFinder / エクスプローラーで開く (Cmd+Shift+R / Ctrl+Shift+R)">↗</button>
               <button type="button" id="btn-open-terminal" class="btn btn-icon btn-sm" aria-label="ターミナルで開く" title="現在のフォルダをターミナルで開く (Cmd+Shift+T / Ctrl+Shift+T)">&gt;_</button>
@@ -251,6 +253,15 @@
               >
                 ✕
               </button>
+            </div>
+          </div>
+          <div id="preview-empty" class="preview-empty" hidden>
+            <p class="preview-empty-title">開いている資料はありません</p>
+            <p>左の一覧から Markdown ファイルを選ぶか、次の操作から始めてください。</p>
+            <div class="preview-empty-actions">
+              <button type="button" class="btn btn-primary" data-empty-action="new">新規作成...</button>
+              <button type="button" class="btn btn-secondary" data-empty-action="open">フォルダを開く...</button>
+              <button type="button" class="btn btn-secondary" data-empty-action="manual">マニュアルを見る</button>
             </div>
           </div>
           <div id="preview-viewport" class="preview-viewport mode-document">
@@ -396,7 +407,7 @@ $$</code></pre>
             <p><code>```mermaid</code> でフローチャートやシーケンス図を描画。<code>```rust</code> や <code>```python</code> 等はRust側の <code>syntect</code> で高速ハイライトされます。</p>
           </div>
           <div class="help-card">
-            <h3>5. コールアウト枠 (NOTE / TIP / IMPORTANT / WARNING)</h3>
+            <h3>5. コールアウト枠 (NOTE / TIP / IMPORTANT / WARNING / CAUTION)</h3>
             <pre><code>&gt; [!NOTE]
 &gt; 定義や定理の補足説明を記載します。
 
@@ -405,7 +416,7 @@ $$</code></pre>
           </div>
           <div class="help-card">
             <h3>6. CLI (コマンドライン) からの一括変換</h3>
-            <p>アプリ本体の実行ファイルに <code>--cli</code> を付けると、ターミナルから HTML / PDF に変換できます（複数ファイルの一括変換にも対応。詳細はユーザーマニュアル 6.4）。macOS の例：</p>
+            <p>アプリ本体の実行ファイルに <code>--cli</code> を付けると、ターミナルから HTML / PDF に変換できます（複数ファイルの一括変換にも対応。詳細はユーザーマニュアル 6.5）。macOS の例：</p>
             <pre><code>/Applications/Lectern.app/Contents/MacOS/lectern \
   --cli week*.md --format pdf --out-dir dist</code></pre>
           </div>
