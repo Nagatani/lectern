@@ -78,6 +78,13 @@
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installerHooks": "windows/file-association.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["windows/file-association.wxs"],
+        "componentRefs": ["MarkdownFileAssociation"]
       }
     }
   },

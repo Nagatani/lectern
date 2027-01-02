@@ -35,6 +35,45 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_window_state::StateFlags;
 use themes::{list_available_themes, resolve_theme_css, save_custom_theme_file, ThemeInfo};
 
+/// Finder / エクスプローラーや起動時の引数で渡され、まだ開いていないファイル・フォルダ
+#[derive(Default)]
+struct PendingOpenState(Mutex<Vec<String>>);
+
+/// 起動時の引数のうち、開くファイル・フォルダ（先頭はアプリ自身のパス）
+fn paths_from_args(args: &[String], cwd: &Path) -> Vec<String> {
+    args.iter()
+        .skip(1)
+        .filter(|arg| !arg.is_empty() && !arg.starts_with('-'))
+        .map(|arg| cwd.join(arg).to_string_lossy().to_string())
+        .collect()
+}
+
+/// 開くファイルを受け取り、フロントエンドに知らせる。起動の途中なら、準備ができたときに取りに来る
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn request_open(app: &AppHandle, paths: Vec<String>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    if paths.is_empty() {
+        return;
+    }
+    if let Ok(mut pending) = app.state::<PendingOpenState>().0.lock() {
+        pending.extend(paths);
+    }
+    let _ = app.emit("open-paths", ());
+}
+
+/// まだ開いていないファイル・フォルダを受け取る
+#[tauri::command]
+fn take_pending_open_paths(state: State<'_, PendingOpenState>) -> Vec<String> {
+    state
+        .0
+        .lock()
+        .map(|mut pending| std::mem::take(&mut *pending))
+        .unwrap_or_default()
+}
+
 struct RecentWorkspacesMenuState(Mutex<Vec<String>>);
 
 /// プレビュー画像用に asset プロトコルのスコープへ追加済みのディレクトリ（重複登録を避ける）
@@ -1648,16 +1687,17 @@ fn update_recent_workspaces_menu(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().to_string())
+        .collect();
+    let to_open = paths_from_args(&args, &std::env::current_dir().unwrap_or_default());
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
-    // 2 つ目の起動では、開いているウィンドウを前面に出す（復旧用のバックアップを取り合わないように）
+    // 2 つ目の起動では、開いているウィンドウを前面に出し、渡されたファイルをそこで開く（復旧用のバックアップを取り合わないように）
     #[cfg(any(windows, target_os = "linux"))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            request_open(app, paths_from_args(&args, Path::new(&cwd)));
         }));
     }
     builder
@@ -1671,6 +1711,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(RecentWorkspacesMenuState(Mutex::new(Vec::new())))
         .manage(AssetScopeState::default())
+        .manage(PendingOpenState(Mutex::new(to_open)))
         .setup(|app| {
             let menu = build_app_menu(app.handle(), &[])?;
             app.set_menu(menu)?;
@@ -1738,6 +1779,7 @@ pub fn run() {
             save_pasted_image,
             link_image,
             ensure_lecture_template,
+            take_pending_open_paths,
             list_workspace_files,
             read_markdown_file,
             read_markdown_file_with_meta,
@@ -1755,13 +1797,37 @@ pub fn run() {
             export_lecture_pdf,
             update_recent_workspaces_menu,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Lectern Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running Lectern Tauri application")
+        .run(|_app, _event| {
+            // macOS では、Finder で開いたファイルは引数ではなくイベントで届く
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                let paths = urls
+                    .iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .map(|path| path.to_string_lossy().to_string())
+                    .collect();
+                request_open(_app, paths);
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_to_open_are_taken_from_the_arguments() {
+        let cwd = std::env::temp_dir();
+        let absolute = cwd.join("b c.md").to_string_lossy().to_string();
+        let args = ["lectern", "a.md", "--flag", "", &absolute].map(String::from);
+        assert_eq!(
+            paths_from_args(&args, &cwd),
+            [cwd.join("a.md").to_string_lossy().to_string(), absolute]
+        );
+        assert!(paths_from_args(&args[..1], &cwd).is_empty());
+    }
 
     #[test]
     fn external_links_are_limited_to_web_mail_and_phone() {

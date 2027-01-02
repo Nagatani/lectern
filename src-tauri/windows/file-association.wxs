@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Markdown ファイルの「プログラムから開く」に Lectern を加える。既定のアプリは変えない（file-association.nsh と同じ内容） -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="MarkdownFileAssociation" Guid="7E0B6C1D-3B0B-4E55-9C0B-5D5C0B6E2F41" Win64="yes">
+        <RegistryKey Root="HKLM" Key="Software\Classes\Lectern.Markdown">
+          <RegistryValue Type="string" Value="Markdown" KeyPath="yes" />
+          <RegistryValue Name="FriendlyTypeName" Type="string" Value="Markdown" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#Path]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#Path]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryValue Root="HKLM" Key="Software\Classes\.md\OpenWithProgids" Name="Lectern.Markdown" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.markdown\OpenWithProgids" Name="Lectern.Markdown" Type="string" Value="" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

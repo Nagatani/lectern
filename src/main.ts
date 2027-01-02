@@ -4247,6 +4247,42 @@ async function openPaths(others: string[]): Promise<void> {
   }
 }
 
+let openingRequested = false;
+let openRequestedAgain = false;
+
+/**
+ * Finder / エクスプローラーで Lectern を選んで開いたファイルを開く。
+ * 確認の画面が出ている間は、それが閉じるのを待つ
+ */
+async function openRequestedPaths(): Promise<void> {
+  openRequestedAgain = true;
+  if (openingRequested) return;
+  openingRequested = true;
+  try {
+    // 開いている間に届いた分も、続けて開く
+    while (openRequestedAgain) {
+      openRequestedAgain = false;
+      while (isModalOpen()) await new Promise((resolve) => window.setTimeout(resolve, 200));
+      const paths = await invoke<string[]>("take_pending_open_paths");
+      if (paths.length > 0) await openPaths(paths);
+    }
+  } catch (err) {
+    reportError("ファイルを開けませんでした", err);
+  } finally {
+    openingRequested = false;
+  }
+}
+
+/** 起動が終わってから呼ぶ。それまでに届いたファイルもここで開く */
+async function setupOpenRequests(): Promise<void> {
+  try {
+    await listen("open-paths", () => void openRequestedPaths());
+  } catch {
+    return; // Tauri の外で動いている
+  }
+  await openRequestedPaths();
+}
+
 async function setupNativeDragDrop(): Promise<void> {
   try {
     await getCurrentWebview().onDragDropEvent((event) => {
@@ -5275,6 +5311,8 @@ async function initApp(): Promise<void> {
   } catch (err) {
     console.warn("Running outside Tauri or init error:", err);
     setStatus("Tauriバックエンドに接続待機中...");
+  } finally {
+    void setupOpenRequests();
   }
 }
 
