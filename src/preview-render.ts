@@ -78,30 +78,50 @@ function getOrCreateMermaidSandbox(): HTMLDivElement {
   return sb;
 }
 
+/** 描画できなかった数式・図 */
+export interface RenderError {
+  kind: "math" | "mermaid";
+  /** 書かれていた数式・図のソース */
+  source: string;
+  message: string;
+  element: HTMLElement;
+}
+
+/** 数式を描画する。書き方の誤りは、画面には KaTeX の表示（赤字）で示し、内容を返す */
+function renderMath(el: HTMLElement, displayMode: boolean): RenderError | null {
+  const source = resolveMathSource(el.getAttribute("data-math"), el.textContent);
+  try {
+    katex.render(source, el, { displayMode, throwOnError: true });
+    return null;
+  } catch (err) {
+    try {
+      katex.render(source, el, { displayMode, throwOnError: false });
+    } catch (fallbackErr) {
+      console.warn("KaTeX error:", fallbackErr);
+    }
+    const message = String(err instanceof Error ? err.message : err).replace(/^KaTeX parse error:\s*/, "");
+    return { kind: "math", source, message, element: el };
+  }
+}
+
+/** 数式と図を描画し、描画できなかったものを返す */
 export async function renderMathAndDiagrams(
   container: HTMLElement,
   isStale?: () => boolean
-): Promise<void> {
+): Promise<RenderError[]> {
+  const errors: RenderError[] = [];
   // 1. Render Inline Math
   const inlineMaths = container.querySelectorAll<HTMLElement>(".math-inline");
   inlineMaths.forEach((el) => {
-    const tex = resolveMathSource(el.getAttribute("data-math"), el.textContent);
-    try {
-      katex.render(tex, el, { displayMode: false, throwOnError: false });
-    } catch (err) {
-      console.warn("KaTeX inline error:", err);
-    }
+    const error = renderMath(el, false);
+    if (error) errors.push(error);
   });
 
   // 2. Render Display Math
   const displayMaths = container.querySelectorAll<HTMLElement>(".math-display");
   displayMaths.forEach((el) => {
-    const tex = resolveMathSource(el.getAttribute("data-math"), el.textContent);
-    try {
-      katex.render(tex, el, { displayMode: true, throwOnError: false });
-    } catch (err) {
-      console.warn("KaTeX display error:", err);
-    }
+    const error = renderMath(el, true);
+    if (error) errors.push(error);
   });
 
   // 3. Render Mermaid Diagrams in an isolated sandbox container so parent 14pt/serif rules don't distort BBox
@@ -109,7 +129,7 @@ export async function renderMathAndDiagrams(
   if (mermaidBlocks.length > 0) {
     const sandbox = getOrCreateMermaidSandbox();
     for (const block of mermaidBlocks) {
-      if (isStale?.()) return;
+      if (isStale?.()) return errors;
       const code = resolveMermaidSource(
         block.getAttribute("data-mermaid"),
         block.querySelector("pre.mermaid")?.textContent ?? null
@@ -126,10 +146,16 @@ export async function renderMathAndDiagrams(
         await mermaidPluginsReady;
         const { svg } = await mermaid.render(id, code, sandbox);
         rememberMermaidSvg(code, svg);
-        if (isStale?.()) return;
+        if (isStale?.()) return errors;
         block.innerHTML = svg;
       } catch (err) {
-        if (isStale?.()) return;
+        if (isStale?.()) return errors;
+        errors.push({
+          kind: "mermaid",
+          source: code,
+          message: String(err instanceof Error ? err.message : err).split("\n")[0],
+          element: block,
+        });
         block.innerHTML = `<pre style="color:#ef4444;font-size:12px;">Mermaid Syntax Error:\n${escapeHtml(
           String(err)
         )}</pre>`;
@@ -138,6 +164,10 @@ export async function renderMathAndDiagrams(
       }
     }
   }
+  // 画面に出てくる順に並べる
+  return errors.sort((a, b) =>
+    a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+  );
 }
 
 function escapeHtml(str: string): string {

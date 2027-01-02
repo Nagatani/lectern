@@ -68,7 +68,9 @@ import {
 import {
   createEditorPreviewSync,
   createOutlineQuickJump,
+  extractMarkdownHeadings,
   getSlideIndexAtCursor,
+  getSlideRange,
   type EditorPreviewSyncController,
   type OutlineQuickJumpController,
 } from "./outline-and-sync";
@@ -101,7 +103,8 @@ import {
   type SaveObstacle,
   type TextFormat,
 } from "./file-sync";
-import { renderMathAndDiagrams } from "./preview-render";
+import { findTextOffset, matchHeadings, type ScrollAnchor } from "./preview-map";
+import { renderMathAndDiagrams, type RenderError } from "./preview-render";
 import { setLectureHtml } from "./sanitize";
 import { restoreLectureStyles, scopeLectureStyles } from "./style-scope";
 import { interceptLinkClicks, type LinkTarget } from "./link-navigation";
@@ -1093,8 +1096,9 @@ async function compileCurrentMarkdown(): Promise<void> {
       updateSlideVisibility({ scroll: false });
       restoreSlideScroll();
 
-      await renderMathAndDiagrams(elPreviewContent, () => gen !== compileGeneration);
+      const renderErrors = await renderMathAndDiagrams(elPreviewContent, () => gen !== compileGeneration);
       if (gen !== compileGeneration) return;
+      updateRenderErrorsIndicator(renderErrors);
 
       updateSlideVisibility({ scroll: false });
       restoreSlideScroll();
@@ -1240,6 +1244,8 @@ function clearCurrentOpenFile(): void {
   updateLineNumbersAndStats();
   elPreviewContent.innerHTML = "";
   state.lastCompileResult = null;
+  updateMissingImagesIndicator([]);
+  updateRenderErrorsIndicator([]);
   state.totalSlides = 1;
   state.currentSlideIndex = 0;
   updateSlideVisibility();
@@ -2614,6 +2620,7 @@ interface RenderedLecture {
   html: string;
   title: string;
   missingImages: string[];
+  renderErrors: RenderError[];
 }
 
 /** 出力の前に保存し、数式と図まで描画した本文 HTML を作る */
@@ -2631,6 +2638,7 @@ async function renderForExport(source: ExportSource, mode: ExportMode): Promise<
       html: clone.innerHTML,
       title: state.lastCompileResult?.title ?? "",
       missingImages: currentMissingImages,
+      renderErrors: currentRenderErrors,
     };
   }
   const res = await invoke<CompileResult>("compile_markdown", {
@@ -2642,8 +2650,45 @@ async function renderForExport(source: ExportSource, mode: ExportMode): Promise<
   });
   const offscreen = document.createElement("div");
   setLectureHtml(offscreen, res.html);
-  await renderMathAndDiagrams(offscreen);
-  return { html: offscreen.innerHTML, title: res.title, missingImages: res.missing_images ?? [] };
+  const renderErrors = await renderMathAndDiagrams(offscreen);
+  return { html: offscreen.innerHTML, title: res.title, missingImages: res.missing_images ?? [], renderErrors };
+}
+
+/** スライドショー HTML に入れるスピーカーノートを、設定に合わせて残すか取り除く。入っている枚数も返す */
+function applyNotesSetting(html: string): { html: string; notes: number } {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const slides = template.content.querySelectorAll("[data-speaker-note]");
+  if (slides.length === 0) return { html, notes: 0 };
+  if (settingsController?.getSettings().includeSpeakerNotes ?? true) return { html, notes: slides.length };
+  slides.forEach((slide) => slide.removeAttribute("data-speaker-note"));
+  return { html: template.innerHTML, notes: 0 };
+}
+
+/** 実行中の出力。終わるまで次の出力を始めない */
+let runningExport: string | null = null;
+
+/** 出力中であることを「出力」ボタンに示し、同じ操作を重ねて実行しないようにする */
+async function withExportGuard(label: string, run: () => Promise<void>): Promise<void> {
+  if (runningExport) {
+    showActionToast("出力中です", `${runningExport}の出力が終わってから、もう一度お試しください。`);
+    return;
+  }
+  runningExport = label;
+  const buttonText = btnExportMenu?.textContent ?? "";
+  if (btnExportMenu) {
+    btnExportMenu.textContent = "出力中…";
+    btnExportMenu.setAttribute("aria-busy", "true");
+  }
+  try {
+    await run();
+  } finally {
+    runningExport = null;
+    if (btnExportMenu) {
+      btnExportMenu.textContent = buttonText;
+      btnExportMenu.removeAttribute("aria-busy");
+    }
+  }
 }
 
 // ============================================================================
@@ -2772,12 +2817,17 @@ function fitHandoutNotes(slides: HandoutSlide[], layout: HandoutLayout): number[
 }
 
 /** 配布資料 PDF を出力する（outputPath を指定するとダイアログを出さずに上書き） */
-async function runHandoutExport(
+function runHandoutExport(options: HandoutOptions, outputPath?: string, retry?: ExportSource): Promise<void> {
+  const label = exportKindLabel("handout");
+  return withExportGuard(label, () => exportHandout(label, options, outputPath, retry));
+}
+
+async function exportHandout(
+  label: string,
   options: HandoutOptions,
   outputPath?: string,
   retry?: ExportSource
 ): Promise<void> {
-  const label = exportKindLabel("handout");
   const source = exportSource(retry);
   const sourcePath = source.path;
   const previous = sourcePath ? exportHistory.get(sourcePath) : null;
@@ -2834,6 +2884,7 @@ async function runHandoutExport(
       );
     }
     showMissingInExport(rendered.missingImages);
+    showRenderErrorsInExport(rendered.renderErrors);
     showRemoteFailures(res, "handout");
   } catch (err) {
     const detail = String(err);
@@ -2874,7 +2925,9 @@ async function exportFileForBatch(
   });
   const offscreen = document.createElement("div");
   setLectureHtml(offscreen, compiled.html);
-  await renderMathAndDiagrams(offscreen);
+  const renderErrors = await renderMathAndDiagrams(offscreen);
+  const body =
+    opts.kind === "slideshow" ? applyNotesSetting(offscreen.innerHTML) : { html: offscreen.innerHTML, notes: 0 };
 
   const outputPath = await invoke<string>("prepare_batch_output", {
     sourcePath: file.path,
@@ -2887,7 +2940,7 @@ async function exportFileForBatch(
     sourcePath: file.path,
     workspacePath: state.workspacePath,
     markdown,
-    renderedBodyHtml: offscreen.innerHTML,
+    renderedBodyHtml: body.html,
     mode,
     themeId: null,
     customCss: null,
@@ -2906,6 +2959,8 @@ async function exportFileForBatch(
   if (missing.length > 0) {
     warnings.push(`見つからない画像 ${missing.length} 件（${missing.slice(0, 3).map(readablePath).join(", ")}${missing.length > 3 ? " ほか" : ""}）`);
   }
+  if (renderErrors.length > 0) warnings.push(`描画できない数式・図 ${summarizeRenderErrors(renderErrors)}`);
+  if (body.notes > 0) warnings.push(`スピーカーノートを含んでいます（${body.notes} 枚分）`);
   const remoteFailure = describeRemoteFailures(res, opts.kind);
   if (remoteFailure) warnings.push(remoteFailure);
   return { outputPath: res.output_path, warnings };
@@ -3057,6 +3112,160 @@ function showMissingImagesToast(title: string, missing = currentMissingImages): 
   });
 }
 
+// ============================================================================
+// Preview ⇔ source positions
+// ============================================================================
+
+const elRenderErrorsIndicator = document.getElementById("render-errors-indicator") as HTMLButtonElement | null;
+let currentRenderErrors: RenderError[] = [];
+/** ステータスバーを押すたびに、次の誤りへ移る */
+let nextRenderError = 0;
+
+function summarizeRenderErrors(errors: RenderError[]): string {
+  const math = errors.filter((e) => e.kind === "math").length;
+  const parts = [];
+  if (math > 0) parts.push(`数式 ${math} 件`);
+  if (errors.length > math) parts.push(`図 ${errors.length - math} 件`);
+  return parts.join("・");
+}
+
+function updateRenderErrorsIndicator(errors: RenderError[]): void {
+  currentRenderErrors = errors;
+  if (nextRenderError >= errors.length) nextRenderError = 0;
+  if (!elRenderErrorsIndicator) return;
+  elRenderErrorsIndicator.hidden = errors.length === 0;
+  elRenderErrorsIndicator.textContent = `描画エラー: ${summarizeRenderErrors(errors)}`;
+}
+
+function goToNextRenderError(): void {
+  const error = currentRenderErrors[nextRenderError];
+  if (!error) return;
+  const total = currentRenderErrors.length;
+  setStatus(`${error.kind === "math" ? "数式" : "図"}のエラー (${nextRenderError + 1}/${total}): ${error.message}`);
+  nextRenderError = (nextRenderError + 1) % total;
+  const { from, to } = sourceRangeOf(error.element);
+  const at = elEditor.value.indexOf(error.source.trim(), from);
+  goToLine(lineAtOffset(at >= 0 && at <= to ? at : from));
+  const slide = error.element.closest(".lecture-slide");
+  if (slide) {
+    state.currentSlideIndex = Array.from(elPreviewContent.querySelectorAll(".lecture-slide")).indexOf(slide);
+    updateSlideVisibility();
+  }
+  error.element.scrollIntoView({ block: "center" });
+}
+
+function showRenderErrorsInExport(errors: RenderError[]): void {
+  if (errors.length === 0) return;
+  const shown = errors.slice(0, 3).map((e) => `${e.source.trim().split("\n")[0].slice(0, 60)}: ${e.message}`);
+  if (errors.length > 3) shown.push(`ほか ${errors.length - 3} 件`);
+  showActionToast(`描画できない数式・図があります（${summarizeRenderErrors(errors)}）`, shown.join("\n"), {
+    variant: "error",
+  });
+}
+
+function lineAtOffset(offset: number): number {
+  return elEditor.value.slice(0, offset).split("\n").length;
+}
+
+function previewHeadingText(heading: HTMLElement): string {
+  const copy = heading.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll(".math-inline").forEach((math) => {
+    math.textContent = math.getAttribute("data-math") ?? "";
+  });
+  return copy.textContent ?? "";
+}
+
+interface HeadingPair {
+  /** 原稿での見出しの行（1 始まり）と位置 */
+  line: number;
+  offset: number;
+  element: HTMLElement;
+}
+
+let headingPairsCache: { markdown: string; compiled: CompileResult | null; pairs: HeadingPair[] } | null = null;
+
+/** 原稿の見出しと、プレビューの見出しの対応（ドキュメント表示用） */
+function headingPairs(): HeadingPair[] {
+  const markdown = elEditor.value;
+  const compiled = state.lastCompileResult;
+  if (headingPairsCache?.markdown === markdown && headingPairsCache.compiled === compiled) {
+    return headingPairsCache.pairs;
+  }
+  const headings = extractMarkdownHeadings(markdown);
+  const elements = Array.from(elPreviewContent.querySelectorAll<HTMLElement>("h1, h2, h3"));
+  const pairs = matchHeadings(headings.map((h) => h.text), elements.map(previewHeadingText)).map(([i, j]) => ({
+    line: headings[i].line,
+    offset: headings[i].offset,
+    element: elements[j],
+  }));
+  headingPairsCache = { markdown, compiled, pairs };
+  return pairs;
+}
+
+/** スクロールをそろえる手がかりになる、見出しの位置 */
+function headingAnchors(): ScrollAnchor[] {
+  const firstLine = elLineNumbers.firstElementChild?.getBoundingClientRect().top;
+  if (firstLine === undefined) return [];
+  const previewTop = elPreviewViewport.getBoundingClientRect().top - elPreviewViewport.scrollTop;
+  return headingPairs().flatMap(({ line, element }) => {
+    const row = elLineNumbers.children[line - 1];
+    if (!row || !element.isConnected) return [];
+    return [
+      {
+        editor: row.getBoundingClientRect().top - firstLine,
+        preview: element.getBoundingClientRect().top - previewTop,
+      },
+    ];
+  });
+}
+
+/** プレビューの要素が書かれている原稿の範囲（同じスライド、または前後の見出しの間） */
+function sourceRangeOf(element: Element): { from: number; to: number } {
+  const slide = element.closest(".lecture-slide");
+  if (slide) {
+    const index = Array.from(elPreviewContent.querySelectorAll(".lecture-slide")).indexOf(slide);
+    return getSlideRange(elEditor.value, index) ?? { from: 0, to: elEditor.value.length };
+  }
+  const pairs = headingPairs();
+  const next = pairs.findIndex(
+    (p) =>
+      p.element !== element &&
+      !p.element.contains(element) &&
+      !(p.element.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)
+  );
+  return {
+    from: pairs[(next < 0 ? pairs.length : next) - 1]?.offset ?? 0,
+    to: pairs[next]?.offset ?? elEditor.value.length,
+  };
+}
+
+/** プレビューで指した場所の原稿へ、カーソルを移す */
+function goToSourceOf(element: Element): void {
+  const { from, to } = sourceRangeOf(element);
+  const math = element.closest("[data-math]")?.getAttribute("data-math")?.trim();
+  const mathAt = math ? elEditor.value.indexOf(math, from) : -1;
+  const block = element.closest("h1, h2, h3, h4, h5, h6, p, li, td, th, pre, dt, dd, figcaption, summary");
+  const at =
+    mathAt >= 0 && mathAt <= to
+      ? mathAt
+      : block && elPreviewContent.contains(block)
+        ? findTextOffset(elEditor.value, previewHeadingText(block as HTMLElement), from, to)
+        : null;
+  goToLine(lineAtOffset(at ?? from));
+}
+
+/** スライドを選び、スクロール同期がオンならエディタもそのスライドの原稿へ移す */
+function selectSlide(index: number): void {
+  state.currentSlideIndex = index;
+  updateSlideVisibility();
+  if (!editorPreviewSync?.isEnabled()) return;
+  const range = getSlideRange(elEditor.value, index);
+  if (!range) return;
+  elEditor.setSelectionRange(range.from, range.from);
+  scrollEditorToOffset(elEditor, range.from);
+  updateCursorPosIndicator();
+}
+
 const EXPORT_COMMANDS: Record<BatchKind, { command: string }> = {
   html: { command: "export_lecture_html" },
   pdf: { command: "export_lecture_pdf" },
@@ -3083,8 +3292,12 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
     }
     return;
   }
-  const source = exportSource(opts.source);
   const label = exportKindLabel(kind);
+  await withExportGuard(label, () => exportLecture(kind, label, opts));
+}
+
+async function exportLecture(kind: BatchKind, label: string, opts: ExportRunOptions): Promise<void> {
+  const source = exportSource(opts.source);
   const mode: ExportMode = kind === "slideshow" ? "slide" : (opts.mode ?? state.mode);
   const sourcePath = source.path;
   const previous = sourcePath ? exportHistory.get(sourcePath) : null;
@@ -3095,11 +3308,12 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
   );
   try {
     const rendered = await renderForExport(source, mode);
+    const body = kind === "slideshow" ? applyNotesSetting(rendered.html) : { html: rendered.html, notes: 0 };
     const res = await invoke<ExportResult | null>(EXPORT_COMMANDS[kind].command, {
       sourcePath,
       workspacePath: source.workspacePath,
       markdown: source.markdown,
-      renderedBodyHtml: rendered.html,
+      renderedBodyHtml: body.html,
       mode,
       themeId: source.themeId,
       customCss: source.customCss || null,
@@ -3118,8 +3332,13 @@ async function runExport(kind: ExportKind, opts: ExportRunOptions = {}): Promise
       updateExportMenuState();
     }
     setStatus(res.message);
-    showExportToast(`${label}出力完了`, res.message, res.output_path);
+    const notesMessage =
+      body.notes > 0
+        ? `\nスピーカーノートを含んでいます（${body.notes} 枚分）。受講者に配るときは、設定で外してください。`
+        : "";
+    showExportToast(`${label}出力完了`, res.message + notesMessage, res.output_path);
     showMissingInExport(rendered.missingImages);
+    showRenderErrorsInExport(rendered.renderErrors);
     showRemoteFailures(res, kind);
   } catch (err) {
     const detail = String(err);
@@ -3250,8 +3469,20 @@ function setupExportMenu(): void {
   exportMenu.addEventListener("keydown", moveMenuFocus);
 }
 
+let startingSlideshow = false;
+
 /** 現在のスライド（ドキュメント表示中はカーソル位置のスライド）から、既定のブラウザでスライドショーを開始する */
 async function startSlideshowFlow(): Promise<void> {
+  if (startingSlideshow) return;
+  startingSlideshow = true;
+  try {
+    await startSlideshow();
+  } finally {
+    startingSlideshow = false;
+  }
+}
+
+async function startSlideshow(): Promise<void> {
   const source = exportSource();
   const startIndex =
     state.mode === "slide"
@@ -3569,6 +3800,12 @@ function bindEvents(): void {
     })();
   });
 
+  elPreviewContent.addEventListener("dblclick", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target === elPreviewContent || target.closest("a, button, input, summary")) return;
+    goToSourceOf(target);
+  });
+
   // Editor typing & scroll sync
   /** 変換を始める前の選択文字列（全角括弧で囲むため） */
   let replacedSelection = { start: 0, text: "" };
@@ -3769,17 +4006,11 @@ function bindEvents(): void {
 
   // Slide navigation
   btnPrevSlide.addEventListener("click", () => {
-    if (state.currentSlideIndex > 0) {
-      state.currentSlideIndex -= 1;
-      updateSlideVisibility();
-    }
+    if (state.currentSlideIndex > 0) selectSlide(state.currentSlideIndex - 1);
   });
 
   btnNextSlide.addEventListener("click", () => {
-    if (state.currentSlideIndex + 1 < state.totalSlides) {
-      state.currentSlideIndex += 1;
-      updateSlideVisibility();
-    }
+    if (state.currentSlideIndex + 1 < state.totalSlides) selectSlide(state.currentSlideIndex + 1);
   });
 
   btnSlideViewMode.addEventListener("click", () => {
@@ -4923,6 +5154,7 @@ async function initApp(): Promise<void> {
         updateSlideVisibility();
       }
     },
+    getAnchors: headingAnchors,
     onEditorScrolled: () => {
       elLineNumbers.scrollTop = elEditor.scrollTop;
       elEditorHighlight.scrollTop = elEditor.scrollTop;
@@ -4948,6 +5180,7 @@ async function initApp(): Promise<void> {
   setupWorkspaceSearch();
   setupHandoutDialog();
   document.getElementById("btn-start-slideshow")?.addEventListener("click", () => void startSlideshowFlow());
+  elRenderErrorsIndicator?.addEventListener("click", goToNextRenderError);
   elMissingImagesIndicator?.addEventListener("click", () => showMissingImagesToast("見つからない画像"));
   void setupNativeMenuListener();
   void setupUnsavedCloseGuard();

@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 import { hasSlideContent, HTML_BLOCK_TAG_RE, scanLineKinds } from "./block-scan.ts";
+import { mapScroll, type ScrollAnchor } from "./preview-map.ts";
 import { yamlScalar } from "./render-mode.ts";
 
 // Load component styles only in browser/Vite environments so pure helpers
@@ -63,6 +64,8 @@ export interface SyncPreviewToEditorOptions {
   };
   /** Current active slide index in "slide" mode (avoids redundant callbacks). */
   currentSlideIndex?: number;
+  /** Positions of matching headings in "document" mode. Without them the scroll ratio is used. */
+  anchors?: ScrollAnchor[];
   /** Callback invoked in "slide" mode when the cursor moves to a different slide. */
   onSlideChange?: (slideIndex: number) => void;
   /** Use smooth scroll behavior in "document" mode (defaults to false for responsive scroll tracking). */
@@ -80,6 +83,8 @@ export interface SyncEditorToPreviewOptions {
   };
   /** Preview scroll container (used in "document" mode). */
   previewViewport: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight">;
+  /** Positions of matching headings. Without them the scroll ratio is used. */
+  anchors?: ScrollAnchor[];
   /** Use smooth scroll behavior in "document" mode (defaults to false for responsive scroll tracking). */
   smooth?: boolean;
 }
@@ -98,6 +103,8 @@ export interface EditorPreviewSyncDeps {
   getMode: () => SyncRenderMode;
   getCurrentSlideIndex: () => number;
   onSlideChange: (slideIndex: number) => void;
+  /** Optional: positions of matching headings in the editor and the preview. */
+  getAnchors?: () => ScrollAnchor[];
   /** Optional callback invoked immediately after preview-to-editor scroll updates `editor.scrollTop`. */
   onEditorScrolled?: () => void;
   /** Initial enabled state (defaults to true, or restored from storageKey if provided). */
@@ -332,21 +339,13 @@ function frontmatterHasVisibleHeader(lines: Array<{ text: string }>, fmEnd: numb
 }
 
 /**
- * Computes the 0-based slide index at `cursorOffset`, skipping leading YAML
- * frontmatter, code blocks, HTML comments and display math, and splitting on standalone `---` lines
+ * Assigns each line its 0-based slide index, skipping leading YAML frontmatter, code blocks,
+ * HTML comments and display math, and splitting on standalone `---` lines
  * (matching `split_slides` and cover-slide generation in `src-tauri/src/converter.rs`).
  */
-export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): number {
-  if (!markdown) return 0;
-
-  const clampedOffset = Math.max(0, Math.min(cursorOffset, markdown.length));
+function slideLines(markdown: string): Array<IndexedLine & { slide: number; isSeparator: boolean }> {
   const lines = splitLinesWithOffsets(markdown);
   const fmEnd = findFrontmatterEndLineIndex(lines);
-
-  if (fmEnd >= 0 && clampedOffset <= lines[fmEnd].endOffset) {
-    return 0;
-  }
-
   const hasCoverSlide = fmEnd >= 0 && frontmatterHasVisibleHeader(lines, fmEnd);
   const baseOffset = hasCoverSlide ? 1 : 0;
   const startIdx = fmEnd >= 0 ? fmEnd + 1 : 0;
@@ -359,29 +358,36 @@ export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): n
       lines.slice(slideStart, end).map((l) => l.text),
       kinds.slice(slideStart - startIdx, end - startIdx)
     );
-  let cursorSlideIndex: number | null = null;
 
-  for (let i = startIdx; i < lines.length; i += 1) {
-    const entry = lines[i];
+  const assigned = lines.map((entry, i) => {
+    if (i < startIdx) return { ...entry, slide: 0, isSeparator: false };
     const isSeparator = kinds[i - startIdx] === "text" && entry.text.trim() === "---";
-
-    if (cursorSlideIndex === null && clampedOffset <= entry.endOffset) {
-      cursorSlideIndex = currentSlideIndex;
-    }
-
+    const slide = currentSlideIndex;
     if (isSeparator) {
       if (hasContentUntil(i)) currentSlideIndex += 1;
       slideStart = i + 1;
     }
-  }
+    return { ...entry, slide, isSeparator };
+  });
 
-  const bodySlides =
-    hasContentUntil(lines.length) || currentSlideIndex === baseOffset
-      ? currentSlideIndex - baseOffset + 1
-      : currentSlideIndex - baseOffset;
-  const totalSlides = Math.max(1, baseOffset + bodySlides);
-  const resolved = cursorSlideIndex ?? currentSlideIndex;
-  return Math.max(0, Math.min(resolved, totalSlides - 1));
+  const lastSlide =
+    hasContentUntil(lines.length) || currentSlideIndex === baseOffset ? currentSlideIndex : currentSlideIndex - 1;
+  return assigned.map((l) => ({ ...l, slide: Math.max(0, Math.min(l.slide, lastSlide)) }));
+}
+
+/** Computes the 0-based slide index at `cursorOffset`. */
+export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): number {
+  if (!markdown) return 0;
+  const offset = Math.max(0, Math.min(cursorOffset, markdown.length));
+  const lines = slideLines(markdown);
+  return (lines.find((l) => offset <= l.endOffset) ?? lines[lines.length - 1]).slide;
+}
+
+/** Source range of a slide, starting at its first non-blank line. Returns null if there is no such slide. */
+export function getSlideRange(markdown: string, slideIndex: number): { from: number; to: number } | null {
+  const lines = slideLines(markdown).filter((l) => l.slide === slideIndex && !l.isSeparator);
+  const first = lines.find((l) => l.text.trim()) ?? lines[0];
+  return first ? { from: first.startOffset, to: lines[lines.length - 1].endOffset } : null;
 }
 
 // ============================================================================
@@ -390,7 +396,7 @@ export function getSlideIndexAtCursor(markdown: string, cursorOffset: number): n
 
 /**
  * Synchronizes the preview pane with the editor's scroll or cursor position:
- * - In `"document"` mode: proportionally maps `editor.scrollTop` to `previewViewport.scrollTop`.
+ * - In `"document"` mode: maps `editor.scrollTop` to `previewViewport.scrollTop`, aligning matching headings.
  * - In `"slide"` mode: computes the 0-based slide index at `editor.selectionStart` and calls
  *   `onSlideChange(idx)` when the cursor enters a different slide.
  */
@@ -408,7 +414,8 @@ export function syncPreviewToEditor(opts: SyncPreviewToEditorOptions): SyncPrevi
 
     const scrollRatio =
       editorMaxScroll > 0 ? Math.min(1, Math.max(0, opts.editor.scrollTop / editorMaxScroll)) : 0;
-    const targetScrollTop = Math.round(scrollRatio * previewMaxScroll);
+    const max = { editor: editorMaxScroll, preview: previewMaxScroll };
+    const targetScrollTop = mapScroll("editor", opts.editor.scrollTop, max, opts.anchors);
 
     if (opts.smooth && typeof opts.previewViewport.scrollTo === "function") {
       opts.previewViewport.scrollTo({ top: targetScrollTop, behavior: "smooth" });
@@ -447,7 +454,7 @@ export function syncPreviewToEditor(opts: SyncPreviewToEditorOptions): SyncPrevi
 
 /**
  * Synchronizes the editor scroll position with the preview viewport in `"document"` mode:
- * proportionally maps `previewViewport.scrollTop` to `editor.scrollTop`.
+ * maps `previewViewport.scrollTop` to `editor.scrollTop`, aligning matching headings.
  */
 export function syncEditorToPreview(opts: SyncEditorToPreviewOptions): SyncPreviewResult {
   if (opts.enabled === false || opts.mode !== "document") {
@@ -464,7 +471,8 @@ export function syncEditorToPreview(opts: SyncEditorToPreviewOptions): SyncPrevi
     previewMaxScroll > 0
       ? Math.min(1, Math.max(0, opts.previewViewport.scrollTop / previewMaxScroll))
       : 0;
-  const targetScrollTop = Math.round(scrollRatio * editorMaxScroll);
+  const max = { editor: editorMaxScroll, preview: previewMaxScroll };
+  const targetScrollTop = mapScroll("preview", opts.previewViewport.scrollTop, max, opts.anchors);
 
   if (opts.smooth && typeof opts.editor.scrollTo === "function") {
     opts.editor.scrollTo({ top: targetScrollTop, behavior: "smooth" });
@@ -526,6 +534,7 @@ export function createEditorPreviewSync(deps: EditorPreviewSyncDeps): EditorPrev
       previewViewport: deps.previewViewport,
       currentSlideIndex: deps.getCurrentSlideIndex(),
       onSlideChange: deps.onSlideChange,
+      anchors: enabled && deps.getMode() === "document" ? deps.getAnchors?.() : undefined,
       smooth,
     });
   };
@@ -539,6 +548,7 @@ export function createEditorPreviewSync(deps: EditorPreviewSyncDeps): EditorPrev
       mode: deps.getMode(),
       editor: deps.editor,
       previewViewport: deps.previewViewport,
+      anchors: enabled && deps.getMode() === "document" ? deps.getAnchors?.() : undefined,
       smooth,
     });
     if (res.synced) {
