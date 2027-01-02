@@ -108,7 +108,7 @@ function padded(value: string, start: number, end: number, [before, focus, after
 export function applySnippet(value: string, start: number, end: number, snippet: Snippet): TextEdit {
   const selected = value.slice(start, end);
   const isComment = snippet.empty[0].startsWith("<!--");
-  const wraps = snippet.wrap && selected.trim() !== "" && !(isComment && /<!--|-->/.test(selected));
+  const wraps = snippet.wrap && selected.trim() !== "" && !(isComment && /<!--|--!?>/.test(selected));
   if (!wraps) {
     if (snippet.inline) {
       const at = insertionRange(value, end, end).start;

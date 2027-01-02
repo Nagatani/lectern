@@ -20,9 +20,10 @@ const run = (value: string, edit: TextEdit | null) => {
 /** `|` で囲んだ範囲を選択範囲とする（1 つだけならカーソル） */
 const at = (marked: string): [string, number, number] => {
   const start = marked.indexOf("|");
-  const rest = marked.replace("|", "");
-  const end = rest.indexOf("|");
-  return end < 0 ? [rest, start, start] : [rest.replace("|", ""), start, end];
+  const close = marked.indexOf("|", start + 1);
+  const before = marked.slice(0, start);
+  if (close < 0) return [before + marked.slice(start + 1), start, start];
+  return [before + marked.slice(start + 1, close) + marked.slice(close + 1), start, close - 1];
 };
 const snippet = (marked: string, key: string) => {
   const [value, s, e] = at(marked);
