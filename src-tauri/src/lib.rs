@@ -606,7 +606,9 @@ async fn pick_image_file(
         .set_title("埋め込む画像ファイルを選択 (JPEG / PNG / GIF / WebP / SVG)")
         .add_filter(
             "Image Files",
-            &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"],
+            &[
+                "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif",
+            ],
         );
 
     if base_dir.exists() && base_dir.is_dir() {
@@ -614,15 +616,20 @@ async fn pick_image_file(
     }
 
     let handle = dialog.pick_file().await?;
-    let picked = handle.path();
+    Some(handle.path().to_string_lossy().to_string())
+}
 
-    // 基準ディレクトリの配下にある場合は相対パスに変換し、それ以外は絶対パスを返す
-    Some(
-        picked
-            .strip_prefix(base_dir)
-            .unwrap_or(picked)
-            .to_string_lossy()
-            .replace('\\', "/"),
+/// 画像を資料からの相対パスで参照できるようにする（作業フォルダの外にあればコピーする）
+#[tauri::command(async)]
+fn link_image(
+    base_dir: String,
+    workspace_path: String,
+    image_path: String,
+) -> Result<fs_ops::LinkedImage, String> {
+    fs_ops::link_image(
+        Path::new(&base_dir),
+        Path::new(&workspace_path),
+        Path::new(&image_path),
     )
 }
 
@@ -1729,6 +1736,7 @@ pub fn run() {
             pick_workspace_folder,
             pick_image_file,
             save_pasted_image,
+            link_image,
             ensure_lecture_template,
             list_workspace_files,
             read_markdown_file,

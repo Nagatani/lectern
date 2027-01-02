@@ -4168,12 +4168,42 @@ async function insertImageFlow(): Promise<void> {
       workspacePath: state.workspacePath,
       currentFilePath: state.currentFilePath || null,
     });
-    if (imagePath) {
-      insertBlockAfterSelection(imageMarkdown(imagePath));
-      setStatus(`画像を挿入しました: ${imagePath}`);
-    }
+    if (imagePath) await insertImageFiles([imagePath]);
   } catch (err) {
     reportError("画像を挿入できませんでした", err);
+  }
+}
+
+/** 画像ファイルを相対パスで挿入する。作業フォルダの外の画像は、資料の隣の images フォルダへコピーする */
+async function insertImageFiles(paths: string[]): Promise<void> {
+  const tabId = editorTabBar?.getActiveTab()?.id ?? null;
+  const position = elEditor.selectionEnd;
+  const baseDir = getCurrentBaseDir();
+  const tags: string[] = [];
+  const copied: string[] = [];
+  for (const path of paths) {
+    try {
+      if (!baseDir) throw new Error("保存先のフォルダが開かれていません");
+      const linked = await invoke<{ path: string; copied: boolean }>("link_image", {
+        baseDir,
+        workspacePath: state.workspacePath,
+        imagePath: path,
+      });
+      tags.push(imageMarkdown(linked.path));
+      if (linked.copied) copied.push(linked.path);
+    } catch (err) {
+      reportError(`画像「${basenameFromPath(path)}」を挿入できませんでした`, err);
+    }
+  }
+  if (tags.length === 0) return;
+  const block = tags.join("\n\n");
+  // コピーしている間に別のタブへ切り替えても、元の文書に入れる
+  if (tabId && editorTabBar?.getActiveTab()?.id !== tabId) insertBlockIntoTab(tabId, block, position);
+  else insertBlockAfterSelection(block);
+  setStatus(`画像を挿入しました: ${tags.length} 件`);
+  if (copied.length > 0) {
+    showActionToast("フォルダの外の画像をコピーしました", `元の画像を片付けても表示されるよう、資料の隣に置きました。\n${copied.join("\n")}`);
+    await refreshFileList();
   }
 }
 
@@ -4183,18 +4213,12 @@ function isImagePath(p: string): boolean {
 
 async function handleDroppedPaths(paths: string[]): Promise<void> {
   const images = paths.filter(isImagePath);
-  if (images.length > 0) {
-    const baseDir = getCurrentBaseDir()?.replace(/\\/g, "/");
-    const tags = images.map((path) => {
-      const normalized = path.replace(/\\/g, "/");
-      const inside = baseDir && normalized.startsWith(baseDir + "/");
-      return imageMarkdown(inside ? normalized.slice(baseDir.length + 1) : normalized);
-    });
-    insertBlockAfterSelection(tags.join("\n\n"));
-    setStatus(`ドロップされた画像を挿入しました: ${images.length} 件`);
-  }
+  if (images.length > 0) await insertImageFiles(images);
+  await openPaths(paths.filter((p) => !isImagePath(p)));
+}
 
-  const others = paths.filter((p) => !isImagePath(p));
+/** 渡された Markdown ファイル・フォルダを開く */
+async function openPaths(others: string[]): Promise<void> {
   // 作業フォルダを切り替えると開いているタブが閉じるので、切り替えるのは多くても 1 回、
   // 今のフォルダのファイルが混じっていなければ、にする
   let canSwitch = !others.some(isInsideWorkspace);
@@ -4209,7 +4233,7 @@ async function handleDroppedPaths(paths: string[]): Promise<void> {
       if (!info.file_path || !info.file_name) continue;
       if (!/\.(md|markdown)$/i.test(info.file_name)) {
         throw new Error(
-          `「${info.file_name}」には対応していません。Markdown（.md / .markdown）・画像・フォルダをドロップしてください`
+          `「${info.file_name}」には対応していません。開けるのは Markdown（.md / .markdown）とフォルダです。画像は、文書を開いてからドロップすると挿入できます`
         );
       }
       if (canSwitch && !editorTabBar?.findTabByPath(info.file_path)) {
@@ -4218,7 +4242,7 @@ async function handleDroppedPaths(paths: string[]): Promise<void> {
       }
       await openFile(info.file_path, info.file_name);
     } catch (err) {
-      reportError("ドロップしたファイルを開けませんでした", err);
+      reportError("ファイルを開けませんでした", err);
     }
   }
 }
