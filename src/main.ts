@@ -2006,6 +2006,7 @@ function setupFileExplorer(): FileExplorerController {
         workspacePath: parentDir,
         fileName,
         initialContent: null,
+        templateRoot: state.workspacePath,
       });
       if (created) await releasePathForNewFile(created);
       return created;
@@ -2552,6 +2553,7 @@ async function createNewFileFlow(): Promise<void> {
       workspacePath: state.workspacePath,
       fileName: null,
       initialContent: null,
+      templateRoot: state.workspacePath,
     });
     if (!createdPath) {
       setStatus("新規ファイルの作成をキャンセルしました");
@@ -2569,6 +2571,23 @@ async function createNewFileFlow(): Promise<void> {
     setStatus(`新規ファイルを作成しました: ${displayName}`);
   } catch (err) {
     reportError("ファイルを作成できませんでした", err);
+  }
+}
+
+/** 作業フォルダのひな形を開く。まだなければ、内蔵のひな形をもとに作る */
+async function editTemplateFlow(): Promise<void> {
+  if (!state.workspacePath) {
+    showActionToast("ひな形を編集できません", "先に、ひな形を使うフォルダを開いてください。");
+    return;
+  }
+  try {
+    const path = await invoke<string>("ensure_lecture_template", { workspacePath: state.workspacePath });
+    await refreshFileList();
+    if (await openFile(path, basenameFromPath(path))) {
+      setStatus("このフォルダの新規作成のひな形を開きました（{{title}} は題名、{{date}} は作成日になります）");
+    }
+  } catch (err) {
+    reportError("ひな形を開けませんでした", err);
   }
 }
 
@@ -2966,15 +2985,19 @@ async function exportFileForBatch(
   return { outputPath: res.output_path, warnings };
 }
 
+/** 新規作成のひな形の置き場所（作業フォルダからの相対パス。`fs_ops.rs` と同じ） */
+const LECTURE_TEMPLATE_PATH = "templates/new_lecture.md";
+
 function openBatchExport(dirPath: string): void {
   if (!batchExport) {
     const dialog = document.getElementById("modal-batch-export") as HTMLDialogElement | null;
     if (!dialog) return;
     batchExport = setupBatchExport(dialog, {
       listFiles: async (dir, recursive) =>
-        (await invoke<Array<{ path: string; relPath: string }>>("list_markdown_files", { dir, recursive })).map(
-          (f) => ({ path: f.path, relPath: f.relPath })
-        ),
+        (await invoke<Array<{ path: string; relPath: string }>>("list_markdown_files", { dir, recursive }))
+          // 新規作成のひな形は資料ではない
+          .filter((f) => !samePath(f.path, `${state.workspacePath}/${LECTURE_TEMPLATE_PATH}`))
+          .map((f) => ({ path: f.path, relPath: f.relPath })),
       pickOutputFolder: async (current) => invoke<string | null>("pick_output_folder", { currentPath: current }),
       exportOne: exportFileForBatch,
       hasUnsavedTabs: () => state.isDirty || (editorTabBar?.getTabs().some((t) => t.isDirty) ?? false),
@@ -4145,12 +4168,42 @@ async function insertImageFlow(): Promise<void> {
       workspacePath: state.workspacePath,
       currentFilePath: state.currentFilePath || null,
     });
-    if (imagePath) {
-      insertBlockAfterSelection(imageMarkdown(imagePath));
-      setStatus(`画像を挿入しました: ${imagePath}`);
-    }
+    if (imagePath) await insertImageFiles([imagePath]);
   } catch (err) {
     reportError("画像を挿入できませんでした", err);
+  }
+}
+
+/** 画像ファイルを相対パスで挿入する。作業フォルダの外の画像は、資料の隣の images フォルダへコピーする */
+async function insertImageFiles(paths: string[]): Promise<void> {
+  const tabId = editorTabBar?.getActiveTab()?.id ?? null;
+  const position = elEditor.selectionEnd;
+  const baseDir = getCurrentBaseDir();
+  const tags: string[] = [];
+  const copied: string[] = [];
+  for (const path of paths) {
+    try {
+      if (!baseDir) throw new Error("保存先のフォルダが開かれていません");
+      const linked = await invoke<{ path: string; copied: boolean }>("link_image", {
+        baseDir,
+        workspacePath: state.workspacePath,
+        imagePath: path,
+      });
+      tags.push(imageMarkdown(linked.path));
+      if (linked.copied) copied.push(linked.path);
+    } catch (err) {
+      reportError(`画像「${basenameFromPath(path)}」を挿入できませんでした`, err);
+    }
+  }
+  if (tags.length === 0) return;
+  const block = tags.join("\n\n");
+  // コピーしている間に別のタブへ切り替えても、元の文書に入れる
+  if (tabId && editorTabBar?.getActiveTab()?.id !== tabId) insertBlockIntoTab(tabId, block, position);
+  else insertBlockAfterSelection(block);
+  setStatus(`画像を挿入しました: ${tags.length} 件`);
+  if (copied.length > 0) {
+    showActionToast("フォルダの外の画像をコピーしました", `元の画像を片付けても表示されるよう、資料の隣に置きました。\n${copied.join("\n")}`);
+    await refreshFileList();
   }
 }
 
@@ -4160,18 +4213,12 @@ function isImagePath(p: string): boolean {
 
 async function handleDroppedPaths(paths: string[]): Promise<void> {
   const images = paths.filter(isImagePath);
-  if (images.length > 0) {
-    const baseDir = getCurrentBaseDir()?.replace(/\\/g, "/");
-    const tags = images.map((path) => {
-      const normalized = path.replace(/\\/g, "/");
-      const inside = baseDir && normalized.startsWith(baseDir + "/");
-      return imageMarkdown(inside ? normalized.slice(baseDir.length + 1) : normalized);
-    });
-    insertBlockAfterSelection(tags.join("\n\n"));
-    setStatus(`ドロップされた画像を挿入しました: ${images.length} 件`);
-  }
+  if (images.length > 0) await insertImageFiles(images);
+  await openPaths(paths.filter((p) => !isImagePath(p)));
+}
 
-  const others = paths.filter((p) => !isImagePath(p));
+/** 渡された Markdown ファイル・フォルダを開く */
+async function openPaths(others: string[]): Promise<void> {
   // 作業フォルダを切り替えると開いているタブが閉じるので、切り替えるのは多くても 1 回、
   // 今のフォルダのファイルが混じっていなければ、にする
   let canSwitch = !others.some(isInsideWorkspace);
@@ -4186,7 +4233,7 @@ async function handleDroppedPaths(paths: string[]): Promise<void> {
       if (!info.file_path || !info.file_name) continue;
       if (!/\.(md|markdown)$/i.test(info.file_name)) {
         throw new Error(
-          `「${info.file_name}」には対応していません。Markdown（.md / .markdown）・画像・フォルダをドロップしてください`
+          `「${info.file_name}」には対応していません。開けるのは Markdown（.md / .markdown）とフォルダです。画像は、文書を開いてからドロップすると挿入できます`
         );
       }
       if (canSwitch && !editorTabBar?.findTabByPath(info.file_path)) {
@@ -4195,9 +4242,45 @@ async function handleDroppedPaths(paths: string[]): Promise<void> {
       }
       await openFile(info.file_path, info.file_name);
     } catch (err) {
-      reportError("ドロップしたファイルを開けませんでした", err);
+      reportError("ファイルを開けませんでした", err);
     }
   }
+}
+
+let openingRequested = false;
+let openRequestedAgain = false;
+
+/**
+ * Finder / エクスプローラーで Lectern を選んで開いたファイルを開く。
+ * 確認の画面が出ている間は、それが閉じるのを待つ
+ */
+async function openRequestedPaths(): Promise<void> {
+  openRequestedAgain = true;
+  if (openingRequested) return;
+  openingRequested = true;
+  try {
+    // 開いている間に届いた分も、続けて開く
+    while (openRequestedAgain) {
+      openRequestedAgain = false;
+      while (isModalOpen()) await new Promise((resolve) => window.setTimeout(resolve, 200));
+      const paths = await invoke<string[]>("take_pending_open_paths");
+      if (paths.length > 0) await openPaths(paths);
+    }
+  } catch (err) {
+    reportError("ファイルを開けませんでした", err);
+  } finally {
+    openingRequested = false;
+  }
+}
+
+/** 起動が終わってから呼ぶ。それまでに届いたファイルもここで開く */
+async function setupOpenRequests(): Promise<void> {
+  try {
+    await listen("open-paths", () => void openRequestedPaths());
+  } catch {
+    return; // Tauri の外で動いている
+  }
+  await openRequestedPaths();
 }
 
 async function setupNativeDragDrop(): Promise<void> {
@@ -4634,6 +4717,9 @@ async function setupNativeMenuListener(): Promise<void> {
       switch (action) {
         case "file:new":
           void createNewFileFlow();
+          break;
+        case "file:edit-template":
+          void editTemplateFlow();
           break;
         case "file:open-folder":
           void openFolderFlow();
@@ -5225,6 +5311,8 @@ async function initApp(): Promise<void> {
   } catch (err) {
     console.warn("Running outside Tauri or init error:", err);
     setStatus("Tauriバックエンドに接続待機中...");
+  } finally {
+    void setupOpenRequests();
   }
 }
 

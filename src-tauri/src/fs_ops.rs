@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{self, AtomicU64};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,7 +90,7 @@ pub fn resolve_default_workspace() -> PathBuf {
     let user_ws = home.join("Documents").join("Lectern");
     if !user_ws.exists() {
         let _ = fs::create_dir_all(&user_ws);
-        let _ = create_new_markdown(&user_ws, "01_welcome_lecture.md");
+        let _ = create_new_markdown(&user_ws, "01_welcome_lecture.md", None);
     }
     user_ws
 }
@@ -438,7 +439,81 @@ fn frontmatter_value(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<PathBuf, String> {
+/// 新規作成のひな形の置き場所（作業フォルダからの相対パス）
+pub const LECTURE_TEMPLATE_PATH: [&str; 2] = ["templates", "new_lecture.md"];
+
+fn lecture_template_path(workspace: &Path) -> PathBuf {
+    workspace.join(LECTURE_TEMPLATE_PATH.iter().collect::<PathBuf>())
+}
+
+/// 新規ファイルの内容。作業フォルダにひな形があればそれを、なければ内蔵のものを使う
+pub fn new_lecture_content(workspace: Option<&Path>, title: &str) -> Result<String, String> {
+    let date = today_local_ymd();
+    match workspace.map(lecture_template_path).filter(|p| p.is_file()) {
+        Some(path) => {
+            let template = read_file_utf8(&path)
+                .map_err(|e| format!("ひな形 ({}) を使えません: {}", path.display(), e))?;
+            Ok(fill_lecture_template(&template, title, &date))
+        }
+        None => Ok(new_lecture_template(title, &date)),
+    }
+}
+
+/// ひな形の `{{title}}` と `{{date}}` を置き換える。
+/// フロントマターの中の題名は、記号を含んでいても正しく読まれるように書く
+fn fill_lecture_template(template: &str, title: &str, date: &str) -> String {
+    const TITLE: &str = "{{title}}";
+    let mut out = String::with_capacity(template.len() + title.len());
+    let mut in_frontmatter = false;
+    for (i, line) in template.split_inclusive('\n').enumerate() {
+        if line.trim_end() == "---" {
+            in_frontmatter = i == 0;
+        }
+        let line = line.replace("{{date}}", date);
+        let field = line
+            .split_once(':')
+            .filter(|(_, value)| in_frontmatter && value.contains(TITLE));
+        let Some((key, rest)) = field else {
+            out.push_str(&line.replace(TITLE, title));
+            continue;
+        };
+        let value = rest.trim();
+        let filled = if value.starts_with('"') {
+            value.replace(TITLE, &title.replace('\\', "\\\\").replace('"', "\\\""))
+        } else if value.starts_with('\'') {
+            value.replace(TITLE, &title.replace('\'', "''"))
+        } else if value.contains(" #") {
+            value.replace(TITLE, title)
+        } else {
+            frontmatter_value(&value.replace(TITLE, title))
+        };
+        out.push_str(&format!(
+            "{key}: {filled}{}",
+            &rest[rest.trim_end().len()..]
+        ));
+    }
+    out
+}
+
+/// 新規作成のひな形のパスを返す。まだなければ、内蔵のひな形をもとに作る
+pub fn ensure_lecture_template(workspace: &Path) -> Result<PathBuf, String> {
+    let path = lecture_template_path(workspace);
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)
+                .map_err(|e| format!("フォルダを作成できません ({}): {}", dir.display(), e))?;
+        }
+        write_file_utf8(&path, &new_lecture_template("{{title}}", "{{date}}"))?;
+    }
+    Ok(path)
+}
+
+/// 新しい Markdown ファイルを作る。`template_root` は、ひな形を探す作業フォルダ
+pub fn create_new_markdown(
+    workspace_path: &Path,
+    file_name: &str,
+    template_root: Option<&Path>,
+) -> Result<PathBuf, String> {
     let clean_name = file_name.trim().trim_start_matches(['/', '\\']);
     if clean_name.is_empty() {
         return Err("ファイル名が空です".to_string());
@@ -460,9 +535,7 @@ pub fn create_new_markdown(workspace_path: &Path, file_name: &str) -> Result<Pat
         .and_then(|s| s.to_str())
         .unwrap_or("新規講義資料");
 
-    let initial_template = new_lecture_template(stem, &today_local_ymd());
-
-    write_file_utf8(&target_path, &initial_template)?;
+    write_file_utf8(&target_path, &new_lecture_content(template_root, stem)?)?;
     Ok(target_path)
 }
 
@@ -672,6 +745,108 @@ pub fn save_pasted_image(base_dir: &Path, image_bytes: &[u8], ext: &str) -> Resu
     Ok(format!("images/{}", filename))
 }
 
+/// 資料から参照できるようにした画像
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LinkedImage {
+    /// 資料のフォルダからの相対パス（区切りは `/`）
+    pub path: String,
+    /// 資料のフォルダの `images/` へコピーしたか
+    pub copied: bool,
+}
+
+/// 画像を相対パスで参照できるようにする。資料のフォルダか作業フォルダの中にある画像はそのまま参照し、
+/// 外にある画像は `<base_dir>/images/` へコピーする
+pub fn link_image(base_dir: &Path, workspace: &Path, image: &Path) -> Result<LinkedImage, String> {
+    if let Some(path) = relative_image_path(base_dir, workspace, image) {
+        return Ok(LinkedImage {
+            path,
+            copied: false,
+        });
+    }
+    // リンクをたどった先や、大文字小文字の違うパスでも比べる
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if let Some(path) = relative_image_path(&real(base_dir), &real(workspace), &real(image)) {
+        return Ok(LinkedImage {
+            path,
+            copied: false,
+        });
+    }
+    Ok(LinkedImage {
+        path: copy_image(base_dir, image)?,
+        copied: true,
+    })
+}
+
+fn relative_image_path(base_dir: &Path, workspace: &Path, image: &Path) -> Option<String> {
+    let (up, rest) = if let Ok(rest) = image.strip_prefix(base_dir) {
+        (0, rest)
+    } else {
+        if workspace.as_os_str().is_empty() || !image.starts_with(workspace) {
+            return None;
+        }
+        // 資料も作業フォルダの中にあるときだけ、`../` でたどる
+        base_dir.strip_prefix(workspace).ok()?;
+        let common = base_dir.ancestors().find(|dir| image.starts_with(dir))?;
+        let up = base_dir.strip_prefix(common).ok()?.components().count();
+        (up, image.strip_prefix(common).ok()?)
+    };
+    let rest: Vec<_> = rest
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    Some(format!("{}{}", "../".repeat(up), rest.join("/")))
+}
+
+/// 画像を `<base_dir>/images/` へコピーし、相対パスを返す。
+/// 同じ名前で同じ内容の画像があればそれを使い、内容が違えば番号を付ける
+fn copy_image(base_dir: &Path, image: &Path) -> Result<String, String> {
+    let bytes = fs::read(image)
+        .map_err(|e| format!("画像を読み込めません ({}): {}", image.display(), e))?;
+    let images_dir = base_dir.join("images");
+    fs::create_dir_all(&images_dir).map_err(|e| {
+        format!(
+            "画像保存先フォルダの作成に失敗しました ({}): {}",
+            images_dir.display(),
+            e
+        )
+    })?;
+    let part = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().to_string();
+    let (stem, ext) = (part(image.file_stem()), part(image.extension()));
+    for n in 1.. {
+        let name = match n {
+            1 => format!("{stem}.{ext}"),
+            _ => format!("{stem}-{n}.{ext}"),
+        };
+        let target = images_dir.join(&name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(mut file) => {
+                file.write_all(&bytes).map_err(|e| {
+                    let _ = fs::remove_file(&target);
+                    format!("画像をコピーできません ({}): {}", target.display(), e)
+                })?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !fs::read(&target).is_ok_and(|existing| existing == bytes) {
+                    continue;
+                }
+            }
+            Err(e) => {
+                return Err(format!(
+                    "画像をコピーできません ({}): {}",
+                    target.display(),
+                    e
+                ))
+            }
+        }
+        return Ok(format!("images/{name}"));
+    }
+    unreachable!("番号は尽きない")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -762,6 +937,85 @@ mod tests {
             let compiled = crate::converter::compile_lecture_markdown(&md, "document");
             assert_eq!(compiled.title, title);
         }
+    }
+
+    #[test]
+    fn new_files_use_the_template_of_the_workspace() {
+        let tmp = make_temp_dir("template");
+        let sub = tmp.join("week1");
+        fs::create_dir_all(&sub).unwrap();
+        let read = |p: PathBuf| fs::read_to_string(p).unwrap();
+
+        let builtin = read(create_new_markdown(&sub, "a", Some(&tmp)).unwrap());
+        assert!(builtin.contains("講義科目名"));
+
+        // 内蔵のひな形を書き出したものからも、同じ題名の資料ができる
+        let path = ensure_lecture_template(&tmp).unwrap();
+        assert_eq!(path, tmp.join("templates").join("new_lecture.md"));
+        let title = "演習 #1 \"導入\"";
+        let md = new_lecture_content(Some(&tmp), title).unwrap();
+        assert!(!md.contains("{{"), "{md}");
+        let compiled = crate::converter::compile_lecture_markdown(&md, "document");
+        assert_eq!(compiled.title, title);
+
+        fs::write(&path, "\u{FEFF}---\r\ntitle: {{title}}\r\ncourse: 情報: {{title}}\r\ndate: {{date}}\r\n---\r\n\r\n# {{title}}\r\n---\r\nx: {{title}}\r\n").unwrap();
+        assert_eq!(
+            ensure_lecture_template(&tmp).unwrap(),
+            path,
+            "kept as it is"
+        );
+        let md = read(create_new_markdown(&sub, "第2回: 探索", Some(&tmp)).unwrap());
+        let today = today_local_ymd();
+        assert_eq!(
+            md,
+            format!("---\r\ntitle: \"第2回: 探索\"\r\ncourse: \"情報: 第2回: 探索\"\r\ndate: {today}\r\n---\r\n\r\n# 第2回: 探索\r\n---\r\nx: 第2回: 探索\r\n")
+        );
+
+        fs::write(&path, b"\x83\x65").unwrap();
+        let err = create_new_markdown(&sub, "b", Some(&tmp)).unwrap_err();
+        assert!(err.contains("ひな形"), "{err}");
+        assert!(!sub.join("b.md").exists());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn images_are_linked_relatively_or_copied() {
+        let tmp = make_temp_dir("link_image");
+        let (ws, outside) = (tmp.join("ws"), tmp.join("desktop"));
+        let base = ws.join("week1").join("a");
+        for dir in [&base, &ws.join("shared"), &outside, &outside.join("other")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let image = |path: PathBuf, content: &str| {
+            fs::write(&path, content).unwrap();
+            path
+        };
+        let link = |image: &Path| {
+            let linked = link_image(&base, &ws, image).unwrap();
+            (linked.path, linked.copied)
+        };
+        let kept = |path: &str| (path.to_string(), false);
+        let copied = |path: &str| (path.to_string(), true);
+
+        assert_eq!(link(&image(base.join("x.png"), "1")), kept("x.png"));
+        let shared = image(ws.join("shared").join("図 1.png"), "1");
+        assert_eq!(link(&shared), kept("../../shared/図 1.png"));
+        let sibling = image(ws.join("week1").join("y.png"), "1");
+        assert_eq!(link(&sibling), kept("../y.png"));
+
+        let first = image(outside.join("fig.png"), "1");
+        assert_eq!(link(&first), copied("images/fig.png"));
+        assert_eq!(link(&first), copied("images/fig.png"), "same content");
+        let second = image(outside.join("other").join("fig.png"), "2");
+        assert_eq!(link(&second), copied("images/fig-2.png"));
+        assert_eq!(fs::read(base.join("images/fig.png")).unwrap(), b"1");
+        assert_eq!(fs::read(base.join("images/fig-2.png")).unwrap(), b"2");
+        assert!(link_image(&base, &ws, &outside.join("none.png")).is_err());
+
+        // 作業フォルダの外にある資料から、作業フォルダの中の画像は参照しない
+        let linked = link_image(&outside, &ws, &shared).unwrap();
+        assert_eq!((linked.path, linked.copied), copied("images/図 1.png"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1023,7 +1277,7 @@ mod tests {
     #[test]
     fn new_file_keeps_an_upper_case_extension() {
         let tmp = make_temp_dir("upper_ext");
-        let created = create_new_markdown(&tmp, "NOTE.MD").unwrap();
+        let created = create_new_markdown(&tmp, "NOTE.MD", None).unwrap();
         assert_eq!(created.file_name().unwrap(), "NOTE.MD");
         let _ = fs::remove_dir_all(&tmp);
     }

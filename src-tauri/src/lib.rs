@@ -35,6 +35,45 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_window_state::StateFlags;
 use themes::{list_available_themes, resolve_theme_css, save_custom_theme_file, ThemeInfo};
 
+/// Finder / エクスプローラーや起動時の引数で渡され、まだ開いていないファイル・フォルダ
+#[derive(Default)]
+struct PendingOpenState(Mutex<Vec<String>>);
+
+/// 起動時の引数のうち、開くファイル・フォルダ（先頭はアプリ自身のパス）
+fn paths_from_args(args: &[String], cwd: &Path) -> Vec<String> {
+    args.iter()
+        .skip(1)
+        .filter(|arg| !arg.is_empty() && !arg.starts_with('-'))
+        .map(|arg| cwd.join(arg).to_string_lossy().to_string())
+        .collect()
+}
+
+/// 開くファイルを受け取り、フロントエンドに知らせる。起動の途中なら、準備ができたときに取りに来る
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn request_open(app: &AppHandle, paths: Vec<String>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    if paths.is_empty() {
+        return;
+    }
+    if let Ok(mut pending) = app.state::<PendingOpenState>().0.lock() {
+        pending.extend(paths);
+    }
+    let _ = app.emit("open-paths", ());
+}
+
+/// まだ開いていないファイル・フォルダを受け取る
+#[tauri::command]
+fn take_pending_open_paths(state: State<'_, PendingOpenState>) -> Vec<String> {
+    state
+        .0
+        .lock()
+        .map(|mut pending| std::mem::take(&mut *pending))
+        .unwrap_or_default()
+}
+
 struct RecentWorkspacesMenuState(Mutex<Vec<String>>);
 
 /// プレビュー画像用に asset プロトコルのスコープへ追加済みのディレクトリ（重複登録を避ける）
@@ -408,10 +447,15 @@ async fn create_markdown_file(
     workspace_path: String,
     file_name: Option<String>,
     initial_content: Option<String>,
+    template_root: Option<String>,
 ) -> Result<Option<String>, String> {
+    let template_root = template_root
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(Path::new);
     // もし file_name が直接渡された場合はその名前で作成、渡されない場合は OS 標準の保存ダイアログを開く
     if let Some(name) = file_name.filter(|s| !s.trim().is_empty()) {
-        let created = create_new_markdown(Path::new(&workspace_path), &name)?;
+        let created = create_new_markdown(Path::new(&workspace_path), &name, template_root)?;
         if let Some(content) = initial_content {
             write_file_utf8(&created, &content)?;
         }
@@ -441,11 +485,18 @@ async fn create_markdown_file(
             .and_then(|s| s.to_str())
             .unwrap_or("新規講義資料");
 
-        fs_ops::new_lecture_template(stem, &fs_ops::today_local_ymd())
+        fs_ops::new_lecture_content(template_root, stem)?
     };
 
     write_file_utf8(&target_path, &content_to_write)?;
     Ok(Some(target_path.to_string_lossy().to_string()))
+}
+
+/// 新規作成のひな形のパスを返す（まだなければ作る）
+#[tauri::command]
+fn ensure_lecture_template(workspace_path: String) -> Result<String, String> {
+    fs_ops::ensure_lecture_template(Path::new(&workspace_path))
+        .map(|path| path.to_string_lossy().to_string())
 }
 
 /// 「別名で保存」用の保存ダイアログ（書き込みはフロントエンドが行う）
@@ -594,7 +645,9 @@ async fn pick_image_file(
         .set_title("埋め込む画像ファイルを選択 (JPEG / PNG / GIF / WebP / SVG)")
         .add_filter(
             "Image Files",
-            &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"],
+            &[
+                "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif",
+            ],
         );
 
     if base_dir.exists() && base_dir.is_dir() {
@@ -602,15 +655,20 @@ async fn pick_image_file(
     }
 
     let handle = dialog.pick_file().await?;
-    let picked = handle.path();
+    Some(handle.path().to_string_lossy().to_string())
+}
 
-    // 基準ディレクトリの配下にある場合は相対パスに変換し、それ以外は絶対パスを返す
-    Some(
-        picked
-            .strip_prefix(base_dir)
-            .unwrap_or(picked)
-            .to_string_lossy()
-            .replace('\\', "/"),
+/// 画像を資料からの相対パスで参照できるようにする（作業フォルダの外にあればコピーする）
+#[tauri::command(async)]
+fn link_image(
+    base_dir: String,
+    workspace_path: String,
+    image_path: String,
+) -> Result<fs_ops::LinkedImage, String> {
+    fs_ops::link_image(
+        Path::new(&base_dir),
+        Path::new(&workspace_path),
+        Path::new(&image_path),
     )
 }
 
@@ -1301,6 +1359,8 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     let new_file = MenuItemBuilder::with_id("file:new", "新規作成...")
         .accelerator("CmdOrCtrl+N")
         .build(app)?;
+    let edit_template =
+        MenuItemBuilder::with_id("file:edit-template", "新規作成のひな形を編集...").build(app)?;
     let open_folder = MenuItemBuilder::with_id("file:open-folder", "フォルダを開く...")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
@@ -1350,6 +1410,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     #[allow(unused_mut)]
     let mut file_sub = SubmenuBuilder::new(app, "ファイル")
         .item(&new_file)
+        .item(&edit_template)
         .item(&open_folder)
         .item(&recent_submenu)
         .item(&quick_open)
@@ -1626,16 +1687,17 @@ fn update_recent_workspaces_menu(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().to_string())
+        .collect();
+    let to_open = paths_from_args(&args, &std::env::current_dir().unwrap_or_default());
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
-    // 2 つ目の起動では、開いているウィンドウを前面に出す（復旧用のバックアップを取り合わないように）
+    // 2 つ目の起動では、開いているウィンドウを前面に出し、渡されたファイルをそこで開く（復旧用のバックアップを取り合わないように）
     #[cfg(any(windows, target_os = "linux"))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            request_open(app, paths_from_args(&args, Path::new(&cwd)));
         }));
     }
     builder
@@ -1649,6 +1711,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(RecentWorkspacesMenuState(Mutex::new(Vec::new())))
         .manage(AssetScopeState::default())
+        .manage(PendingOpenState(Mutex::new(to_open)))
         .setup(|app| {
             let menu = build_app_menu(app.handle(), &[])?;
             app.set_menu(menu)?;
@@ -1714,6 +1777,9 @@ pub fn run() {
             pick_workspace_folder,
             pick_image_file,
             save_pasted_image,
+            link_image,
+            ensure_lecture_template,
+            take_pending_open_paths,
             list_workspace_files,
             read_markdown_file,
             read_markdown_file_with_meta,
@@ -1731,13 +1797,37 @@ pub fn run() {
             export_lecture_pdf,
             update_recent_workspaces_menu,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Lectern Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running Lectern Tauri application")
+        .run(|_app, _event| {
+            // macOS では、Finder で開いたファイルは引数ではなくイベントで届く
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                let paths = urls
+                    .iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .map(|path| path.to_string_lossy().to_string())
+                    .collect();
+                request_open(_app, paths);
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_to_open_are_taken_from_the_arguments() {
+        let cwd = std::env::temp_dir();
+        let absolute = cwd.join("b c.md").to_string_lossy().to_string();
+        let args = ["lectern", "a.md", "--flag", "", &absolute].map(String::from);
+        assert_eq!(
+            paths_from_args(&args, &cwd),
+            [cwd.join("a.md").to_string_lossy().to_string(), absolute]
+        );
+        assert!(paths_from_args(&args[..1], &cwd).is_empty());
+    }
 
     #[test]
     fn external_links_are_limited_to_web_mail_and_phone() {
