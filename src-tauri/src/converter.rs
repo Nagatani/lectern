@@ -1218,7 +1218,16 @@ pub fn build_standalone_html_with_base_dir(
         theme_css,
         base_dir,
     );
-    insert_before_closing_body(&html, &client_render_scripts)
+    insert_before_closing_body(&strip_speaker_notes(&html), &client_render_scripts)
+}
+
+/// スピーカーノートを使わない出力（配布用の HTML・PDF）から、ノートの文章を取り除く
+fn strip_speaker_notes(html: &str) -> String {
+    static NOTE_ATTR: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(<section\b(?:[^>"]|"[^"]*")*?) data-speaker-note="[^"]*""#)
+            .expect("valid regex")
+    });
+    NOTE_ATTR.replace_all(html, "$1").into_owned()
 }
 
 /// `</body>` の直前（最後の出現位置）に `insertion` を差し込む
@@ -1432,6 +1441,17 @@ mod tests {
             notes,
             "ここで受講者に質問を投げかける\n\n1. 30秒考える時間を取る\n2. 回答例を2つ紹介する"
         );
+    }
+
+    #[test]
+    fn plain_slide_html_has_no_speaker_notes() {
+        let md = "# A\n\n<!-- note: 口頭 \"だけ\" > で話す -->\n\n---\n\n`data-speaker-note=\"例\"`\n\n<!-- note: 二つ目 -->\n";
+        let html = build_standalone_html_with_base_dir(md, None, "slide", None, None, None);
+        assert!(!html.contains("口頭") && !html.contains("二つ目"));
+        assert!(html.contains("例"));
+        assert_eq!(html.matches("<section").count(), 2);
+        let slideshow = build_slideshow_html_with_base_dir(md, None, None, None, None);
+        assert!(slideshow.contains("口頭"));
     }
 
     #[test]

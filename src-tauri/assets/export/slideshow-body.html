@@ -29,6 +29,8 @@
         <li><span>前のスライド</span><span class="slideshow-help-keys"><kbd>←</kbd><kbd>↑</kbd><kbd>PgUp</kbd><kbd>Backspace</kbd></span></li>
         <li><span>はみ出した内容をスクロール</span><span class="slideshow-help-keys"><kbd>Shift</kbd>+<kbd>↓</kbd><kbd>Shift</kbd>+<kbd>↑</kbd></span></li>
         <li><span>最初 / 最後のスライド</span><span class="slideshow-help-keys"><kbd>Home</kbd><kbd>End</kbd></span></li>
+        <li><span>番号を指定して移動</span><span class="slideshow-help-keys"><kbd>1</kbd><kbd>2</kbd> … <kbd>Enter</kbd></span></li>
+        <li><span>画面を黒くする / 戻す</span><span class="slideshow-help-keys"><kbd>B</kbd><kbd>.</kbd></span></li>
         <li><span>スライド一覧（オーバービュー）</span><span class="slideshow-help-keys"><kbd>O</kbd><kbd>G</kbd></span></li>
         <li><span>目次・スライドジャンプ</span><span class="slideshow-help-keys"><kbd>T</kbd></span></li>
         <li><span>スピーカーノート表示切替</span><span class="slideshow-help-keys"><kbd>N</kbd></span></li>
@@ -43,13 +45,16 @@
   <button type="button" id="ss-more" class="slideshow-more" tabindex="-1" hidden title="続きを表示 (Shift+↓)">▼ 続きがあります</button>
   <div id="ss-message" class="slideshow-message" role="status" hidden></div>
 
+  <div id="ss-blank" class="slideshow-blank" hidden></div>
+
   <section id="ss-presenter-dashboard" class="presenter-dashboard" hidden aria-label="発表者ビュー">
     <header class="presenter-topbar">
       <div class="presenter-topbar-left">
         <span class="presenter-badge">🎙 発表者ビュー</span>
         <button type="button" id="presenter-prev" class="presenter-btn" title="前のスライド (←)">◀ 前へ</button>
-        <span id="presenter-counter" class="presenter-counter">1 / 1</span>
+        <button type="button" id="presenter-counter" class="presenter-btn presenter-counter" title="目次・スライドジャンプ (T)" aria-haspopup="dialog" aria-expanded="false">1 / 1</button>
         <button type="button" id="presenter-next" class="presenter-btn" title="次のスライド (→)">次へ ▶</button>
+        <button type="button" id="presenter-blank" class="presenter-btn" aria-pressed="false" title="投影している画面を黒くする / 戻す (B)">投影を黒くする</button>
       </div>
       <div class="presenter-topbar-right">
         <div class="presenter-timer-group" aria-label="経過タイマー">
@@ -79,6 +84,10 @@
         <section class="presenter-panel presenter-panel-notes" aria-label="スピーカーノート">
           <div class="presenter-panel-header">
             <span>🗒 スピーカーノート</span>
+            <span class="presenter-notes-size">
+              <button type="button" id="presenter-notes-smaller" class="presenter-btn" aria-label="ノートの文字を小さく" title="ノートの文字を小さく">A−</button>
+              <button type="button" id="presenter-notes-larger" class="presenter-btn" aria-label="ノートの文字を大きく" title="ノートの文字を大きく">A＋</button>
+            </span>
           </div>
           <div id="presenter-notes-body" class="presenter-notes-body"></div>
         </section>
@@ -131,6 +140,10 @@
       const elPresenterTimer = document.getElementById("presenter-timer");
       const btnPresenterTimerToggle = document.getElementById("presenter-timer-toggle");
       const btnPresenterTimerReset = document.getElementById("presenter-timer-reset");
+      const btnPresenterBlank = document.getElementById("presenter-blank");
+      const btnNotesSmaller = document.getElementById("presenter-notes-smaller");
+      const btnNotesLarger = document.getElementById("presenter-notes-larger");
+      const elBlank = document.getElementById("ss-blank");
       const elPresenterClock = document.getElementById("presenter-clock");
 
       const notesDrawer = document.getElementById("ss-notes-drawer");
@@ -154,6 +167,7 @@
       const SYNC_CHANNEL_NAME = "lectern-slideshow-sync:" + DECK_ID;
       const SYNC_STORAGE_KEY = "lectern-slideshow-sync-state:" + DECK_ID;
       const TIMER_STORAGE_KEY = "lectern-slideshow-timer:" + DECK_URL;
+      const NOTES_SIZE_STORAGE_KEY = "lectern-presenter-notes-size";
       const senderId = Math.random().toString(36).slice(2) + "-" + Date.now();
       let syncChannel = null;
       try {
@@ -203,6 +217,9 @@
         title: getSlideTitle(s, idx),
         hasNote: getSlideNote(s).length > 0
       }));
+      // ノートを除いて出力した資料では、開いても何も出ないボタンを置かない
+      const deckHasNotes = slideMeta.some((meta) => meta.hasNote);
+      if (btnNotes && !deckHasNotes) btnNotes.style.display = "none";
 
       function anchorSelector(fragment) {
         let id = fragment;
@@ -248,7 +265,11 @@
       function updateScale() {
         const vw = window.innerWidth;
         const vh = window.innerHeight;
-        const scale = Math.min((vw - 24) / 1120, (vh - 24) / 630);
+        // 全画面では、縁を残さず画面いっぱいに映す（F11 の全画面は fullscreenElement に現れない）
+        const full = !!document.fullscreenElement || !!window.matchMedia?.("(display-mode: fullscreen)").matches;
+        document.body.classList.toggle("is-fullscreen", full);
+        const gap = full ? 0 : 24;
+        const scale = Math.min((vw - gap) / 1120, (vh - gap) / 630);
         document.documentElement.style.setProperty("--slide-scale", String(Math.max(0.2, scale)));
         const sideMargin = (vw - 1120 * Math.max(0.2, scale)) / 2;
         document.documentElement.style.setProperty("--slide-side-margin", Math.max(0, sideMargin).toFixed(1) + "px");
@@ -338,6 +359,7 @@
           elCounter.setAttribute("aria-expanded", open ? "true" : "false");
           elCounter.classList.toggle("is-active-btn", open);
         }
+        elPresenterCounter?.setAttribute("aria-expanded", open ? "true" : "false");
         if (open) {
           setNotes(false);
           setHelp(false);
@@ -487,6 +509,29 @@
         scalePresenterStage(elPresenterNextStage);
       }
 
+      // 図の中の参照（url(#id) など）が、非表示の元のスライドを指さないように、複製の id を変える
+      let cloneCount = 0;
+      function isolateSvgIds(clone) {
+        clone.querySelectorAll("svg").forEach((svg) => {
+          const prefix = "ss-clone-" + (++cloneCount) + "-";
+          const all = [svg, ...svg.querySelectorAll("*")];
+          const ids = new Set(all.map((el) => el.id).filter(Boolean));
+          if (ids.size === 0) return;
+          const rename = (id) => (ids.has(id) ? prefix + id : id);
+          all.forEach((el) => {
+            Array.from(el.attributes).forEach((attr) => {
+              let value = attr.value;
+              if (attr.name === "id") value = rename(value);
+              else if (/^(xlink:)?href$/.test(attr.name) && value[0] === "#") value = "#" + rename(value.slice(1));
+              else if (/^aria-(labelledby|describedby)$/.test(attr.name)) value = value.split(/\s+/).map(rename).join(" ");
+              else value = value.replace(/url\((["']?)#([^)"']+)\1\)/g, (_, q, id) => "url(" + q + "#" + rename(id) + q + ")");
+              if (value !== attr.value) el.setAttribute(attr.name, value);
+            });
+            if (el.localName === "style") el.textContent = el.textContent.replace(/#([\w-]+)/g, (_, id) => "#" + rename(id));
+          });
+        });
+      }
+
       function renderPresenterStage(stageEl, slideIdx) {
         if (!stageEl) return;
         stageEl.innerHTML = "";
@@ -506,6 +551,7 @@
         if (themeAttr) stageRoot.setAttribute("data-lecture-theme", themeAttr);
         const clone = slides[slideIdx].cloneNode(true);
         clone.classList.add("is-active");
+        isolateSvgIds(clone);
         stageRoot.appendChild(clone);
         frame.appendChild(stageRoot);
         stageEl.appendChild(frame);
@@ -527,6 +573,7 @@
         }
         renderPresenterStage(elPresenterCurrentStage, current);
         renderPresenterStage(elPresenterNextStage, atLast ? -1 : current + 1);
+        if (tocOpen) markCurrentInToc();
         updateMore();
         if (elPresenterNotesBody) {
           const note = getSlideNote(slides[current]);
@@ -588,8 +635,26 @@
         }
         if (shouldBroadcast !== false && changed) {
           broadcastSlide(current);
+          startTimerOnFirstMove();
         }
+        return changed;
       }
+
+      // 板書や議論の間、投影している画面だけを黒くする（発表者ビューは操作を続けられる）
+      let blank = false;
+      function setBlank(on, shouldBroadcast) {
+        if (blank === on) return;
+        blank = on;
+        if (elBlank) elBlank.hidden = !on || isPresenterMode;
+        if (btnPresenterBlank) {
+          btnPresenterBlank.textContent = on ? "■ 投影は黒い画面（戻す）" : "投影を黒くする";
+          btnPresenterBlank.classList.toggle("is-blanking", on);
+          btnPresenterBlank.setAttribute("aria-pressed", on ? "true" : "false");
+        }
+        if (shouldBroadcast !== false) broadcastSync({ type: "blank", on: on, sender: senderId, ts: Date.now() });
+      }
+      btnPresenterBlank?.addEventListener("click", () => setBlank(!blank));
+      elBlank?.addEventListener("click", () => setBlank(false));
 
       // 相手の画面や一覧を開く前の位置に合わせる
       function applyScrollTop(top) {
@@ -607,6 +672,7 @@
         if (!isPresenterMode) broadcastSync({ ...reply, type: "slide-change", total: slides.length });
         const top = inOverview ? scrollBeforeOverview : (currentScroller()?.scrollTop ?? 0);
         if (top > 0) broadcastSync({ ...reply, type: "slide-scroll", top: top });
+        if (blank) broadcastSync({ ...reply, type: "blank", on: true });
       }
 
       let gotReply = false;
@@ -631,7 +697,9 @@
           gotReply = true;
         }
         if (data.type === "slide-change" && typeof data.index === "number") {
-          goTo(data.index, false);
+          if (goTo(data.index, false) && !data.to) startTimerOnFirstMove();
+        } else if (data.type === "blank") {
+          setBlank(data.on === true, false);
         } else if (data.type === "slide-scroll" && data.index === current && typeof data.top === "number") {
           if (inOverview) scrollBeforeOverview = data.top;
           else applyScrollTop(data.top);
@@ -778,6 +846,7 @@
       }
 
       function wakeHud() {
+        if (isPresenterMode) return;
         document.body.classList.remove("hud-hidden");
         if (hudTimer) clearTimeout(hudTimer);
         if (!inOverview && !notesOpen && !tocOpen && !helpOpen) {
@@ -826,12 +895,27 @@
 
       btnPresenterPrev?.addEventListener("click", () => goTo(current - 1));
       btnPresenterNext?.addEventListener("click", () => goTo(current + 1));
+      elPresenterCounter?.addEventListener("click", () => setToc(!tocOpen));
+
+      let notesSize = 18;
+      function setNotesSize(size, save) {
+        notesSize = Math.max(14, Math.min(48, size));
+        document.documentElement.style.setProperty("--presenter-notes-size", notesSize + "px");
+        if (save) {
+          try { localStorage.setItem(NOTES_SIZE_STORAGE_KEY, String(notesSize)); } catch (_) {}
+        }
+      }
+      try { setNotesSize(Number(localStorage.getItem(NOTES_SIZE_STORAGE_KEY)) || 18, false); } catch (_) {}
+      btnNotesSmaller?.addEventListener("click", () => setNotesSize(notesSize - 2, true));
+      btnNotesLarger?.addEventListener("click", () => setNotesSize(notesSize + 2, true));
 
       // Lecture Elapsed Timer & Current Clock (Presenter Mode)
       let timerRunning = false;
       let timerElapsedMs = 0;
       let timerStartedAt = 0;
       let timerInterval = null;
+      // 手動で操作した後は、スライドを進めても自動では始めない
+      let timerTouched = false;
 
       function formatElapsed(ms) {
         const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -853,7 +937,7 @@
       function saveTimer() {
         try {
           sessionStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify({
-            running: timerRunning, elapsedMs: timerElapsedMs, startedAt: timerStartedAt
+            running: timerRunning, elapsedMs: timerElapsedMs, startedAt: timerStartedAt, touched: timerTouched
           }));
         } catch (_) {}
       }
@@ -864,6 +948,7 @@
           if (!saved) return;
           timerElapsedMs = Number(saved.elapsedMs) || 0;
           timerStartedAt = Number(saved.startedAt) || 0;
+          timerTouched = saved.touched === true || timerStartedAt > 0;
           setTimerRunning(saved.running === true && timerStartedAt > 0);
         } catch (_) {}
       }
@@ -879,7 +964,13 @@
         updateTimerDisplay();
       }
 
+      // 「開始」を押し忘れても時間が分かるように、最初にスライドを進めたときに計り始める
+      function startTimerOnFirstMove() {
+        if (isPresenterMode && !timerTouched && !timerRunning) toggleTimer();
+      }
+
       function toggleTimer() {
+        timerTouched = true;
         if (timerRunning) timerElapsedMs += Date.now() - timerStartedAt;
         else timerStartedAt = Date.now();
         setTimerRunning(!timerRunning);
@@ -910,7 +1001,7 @@
       });
 
       document.addEventListener("click", (e) => {
-        if (tocOpen && tocMenu && !tocMenu.contains(e.target) && e.target !== elCounter) {
+        if (tocOpen && tocMenu && !tocMenu.contains(e.target) && e.target !== elCounter && e.target !== elPresenterCounter) {
           setToc(false);
         }
       });
@@ -945,6 +1036,18 @@
         slides[current].focus({ preventScroll: true });
       });
 
+      // 「12 Enter」のように、番号を入力して移動する
+      let typedNumber = "";
+      let typedNumberTimer = null;
+      function setTypedNumber(text) {
+        clearTimeout(typedNumberTimer);
+        if (typedNumber && !text && elMessage) elMessage.hidden = true;
+        typedNumber = text;
+        if (!text) return;
+        showMessage(text + " / " + slides.length + " 枚目へ移動（Enter）");
+        typedNumberTimer = setTimeout(() => setTypedNumber(""), 3000);
+      }
+
       window.addEventListener("keydown", (e) => {
         const target = e.target;
         const isInput = target && target.tagName === "INPUT";
@@ -967,7 +1070,36 @@
           (target &&
             (target.tagName === "A" || target.tagName === "BUTTON" || target.tagName === "SUMMARY"));
 
-        if (!isPresenterMode) wakeHud();
+        wakeHud();
+
+        if (blank && !isPresenterMode && !["Shift", "CapsLock"].includes(e.key)) {
+          // 黒い画面のままスライドが進まないように、どのキーでもまず元の画面へ戻す
+          e.preventDefault();
+          setBlank(false);
+          return;
+        }
+        if (!helpOpen && !e.shiftKey && (e.key.toLowerCase() === "b" || e.key === ".")) {
+          e.preventDefault();
+          setBlank(!blank);
+          return;
+        }
+        if (!helpOpen && /^[0-9]$/.test(e.key) && (typedNumber || e.key !== "0")) {
+          e.preventDefault();
+          setTypedNumber((typedNumber + e.key).slice(0, 4));
+          return;
+        }
+        if (typedNumber) {
+          const number = typedNumber;
+          setTypedNumber("");
+          if (e.key === "Enter" || e.key === "Escape") {
+            e.preventDefault();
+            if (e.key === "Enter") {
+              setToc(false);
+              goTo(resolveNumber(number).index);
+            }
+            return;
+          }
+        }
 
         if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
           e.preventDefault();
@@ -987,6 +1119,8 @@
           } else if (notesOpen) {
             e.preventDefault();
             setNotes(false);
+          } else if (blank) {
+            setBlank(false);
           }
           return;
         }
@@ -1026,10 +1160,10 @@
         } else if (!isPresenterMode && (e.key.toLowerCase() === "o" || e.key.toLowerCase() === "g")) {
           e.preventDefault();
           setOverview(!inOverview);
-        } else if (!isPresenterMode && e.key.toLowerCase() === "t") {
+        } else if (e.key.toLowerCase() === "t") {
           e.preventDefault();
           setToc(!tocOpen);
-        } else if (!isPresenterMode && e.key.toLowerCase() === "n") {
+        } else if (!isPresenterMode && deckHasNotes && e.key.toLowerCase() === "n") {
           e.preventDefault();
           setNotes(!notesOpen);
         } else if (!isPresenterMode && e.key.toLowerCase() === "p") {
@@ -1070,8 +1204,12 @@
         }
       }, { passive: true });
 
-      window.addEventListener("mousemove", () => {
-        if (!isPresenterMode) wakeHud();
+      // スライドが変わっただけでも mousemove が届くので、実際に動いたときだけ操作バーとカーソルを出す
+      let pointerAt = "";
+      window.addEventListener("mousemove", (e) => {
+        const at = e.screenX + "," + e.screenY;
+        if (pointerAt !== at) wakeHud();
+        pointerAt = at;
       }, { passive: true });
       window.addEventListener("resize", () => {
         if (isPresenterMode) {

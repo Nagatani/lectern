@@ -29,8 +29,33 @@
         drawer.hidden = !open;
         toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
         toggleBtn.classList.toggle("is-open", open);
+        if (open) {
+          markCurrent();
+          list.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+        }
         if (!open && hadFocus) toggleBtn.focus({ preventScroll: true });
       }
+
+      // 読んでいる節（画面の上端を過ぎた最後の見出し）を目次に示す
+      function markCurrent() {
+        let current = 0;
+        headings.forEach(function (heading, idx) {
+          if (heading.getBoundingClientRect().top <= 100) current = idx;
+        });
+        Array.from(list.children).forEach(function (link, idx) {
+          if (idx === current) link.setAttribute("aria-current", "true");
+          else link.removeAttribute("aria-current");
+        });
+      }
+      let markPending = false;
+      window.addEventListener("scroll", function () {
+        if (!isOpen || markPending) return;
+        markPending = true;
+        requestAnimationFrame(function () {
+          markPending = false;
+          markCurrent();
+        });
+      }, { passive: true });
 
       headings.forEach(function (heading, idx) {
         if (!heading.id) {

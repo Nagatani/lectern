@@ -13,6 +13,14 @@
           border-radius: 10px;
           box-shadow: 0 6px 22px rgba(0,0,0,0.06);
         }
+        @media screen and (max-width: 640px) {
+          :where(body.mode-document .lecture-render-root) {
+            margin: 0;
+            padding: 24px 18px 72px;
+            border-radius: 0;
+            box-shadow: none;
+          }
+        }
         @media print {
           body.mode-document {
             background: #ffffff;

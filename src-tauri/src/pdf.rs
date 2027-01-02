@@ -198,6 +198,8 @@ pub fn render_html_to_pdf(html_content: &str, output_pdf_path: &Path) -> Result<
         .arg("--run-all-compositor-stages-before-draw")
         .arg("--no-pdf-header-footer")
         .arg("--print-to-pdf-no-header")
+        // 見出しから、PDF のしおり（目次）を作る
+        .arg("--generate-pdf-document-outline")
         .arg(format!(
             "--print-to-pdf={}",
             temp_pdf_path.to_string_lossy()
