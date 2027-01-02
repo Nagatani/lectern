@@ -3141,7 +3141,7 @@ function goToNextRenderError(): void {
   const error = currentRenderErrors[nextRenderError];
   if (!error) return;
   const total = currentRenderErrors.length;
-  setStatus(`${error.kind === "math" ? "数式" : "図"}のエラー (${nextRenderError + 1}/${total}): ${error.message}`);
+  showActionToast(`${error.kind === "math" ? "数式" : "図"}のエラー (${nextRenderError + 1}/${total})`, error.message);
   nextRenderError = (nextRenderError + 1) % total;
   const { from, to } = sourceRangeOf(error.element);
   const at = elEditor.value.indexOf(error.source.trim(), from);
