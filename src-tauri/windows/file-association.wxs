@@ -7,8 +7,8 @@
         <RegistryKey Root="HKLM" Key="Software\Classes\Lectern.Markdown">
           <RegistryValue Type="string" Value="Markdown" KeyPath="yes" />
           <RegistryValue Name="FriendlyTypeName" Type="string" Value="Markdown" />
-          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#Path]&quot;,0" />
-          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#Path]&quot; &quot;%1&quot;" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLDIR]lectern.exe&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLDIR]lectern.exe&quot; &quot;%1&quot;" />
         </RegistryKey>
         <RegistryValue Root="HKLM" Key="Software\Classes\.md\OpenWithProgids" Name="Lectern.Markdown" Type="string" Value="" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.markdown\OpenWithProgids" Name="Lectern.Markdown" Type="string" Value="" />
