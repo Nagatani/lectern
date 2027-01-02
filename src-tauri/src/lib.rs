@@ -1417,34 +1417,59 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         .build()?;
 
     // 3.5. 挿入 メニュー（クイック挿入バーから移動・アイコンなし）
-    let insert_slide_break =
-        MenuItemBuilder::with_id("insert:slide-break", "スライド区切り (---)").build(app)?;
-    let insert_math_block =
-        MenuItemBuilder::with_id("insert:math-block", "数式ブロック ($$ ... $$)").build(app)?;
-    let insert_math_inline =
-        MenuItemBuilder::with_id("insert:math-inline", "インライン数式 ($ ... $)").build(app)?;
-    let insert_code_block =
-        MenuItemBuilder::with_id("insert:code-rust", "コードブロック").build(app)?;
-    let insert_mermaid = MenuItemBuilder::with_id("insert:mermaid", "Mermaid図表").build(app)?;
+    let insert =
+        |id: &str, label: &str| MenuItemBuilder::with_id(format!("insert:{id}"), label).build(app);
     let insert_image = MenuItemBuilder::with_id("edit:insert-image", "画像を挿入...")
         .accelerator("CmdOrCtrl+Shift+I")
         .build(app)?;
-    let insert_callout =
-        MenuItemBuilder::with_id("insert:callout", "ポイント / 演習枠").build(app)?;
-    let insert_two_column =
-        MenuItemBuilder::with_id("insert:two-column", "2カラムレイアウト").build(app)?;
+    let insert_callout = SubmenuBuilder::new(app, "コールアウト")
+        .item(&insert("callout-note", "補足 (NOTE)")?)
+        .item(&insert("callout-tip", "ヒント (TIP)")?)
+        .item(&insert("callout-important", "重要・演習 (IMPORTANT)")?)
+        .item(&insert("callout-warning", "注意 (WARNING)")?)
+        .item(&insert("callout-caution", "警告 (CAUTION)")?)
+        .build()?;
+    let insert_layout = SubmenuBuilder::new(app, "スライドのレイアウト")
+        .item(&insert("layout-cover", "表紙・扉 (cover)")?)
+        .item(&insert("layout-section", "章の区切り (section)")?)
+        .item(&insert("layout-center", "中央に配置 (center)")?)
+        .item(&insert("layout-quote", "引用 (quote)")?)
+        .item(&insert("layout-fact", "数字・キーワード (fact)")?)
+        .build()?;
     let insert_submenu = SubmenuBuilder::new(app, "挿入")
-        .item(&insert_slide_break)
+        .item(&insert("slide-break", "スライド区切り (---)")?)
+        .item(&insert("speaker-note", "スピーカーノート")?)
+        .item(&insert_layout)
+        .item(&insert("column-break", "スライドの段組みの区切り")?)
         .separator()
-        .item(&insert_math_block)
-        .item(&insert_math_inline)
+        .item(&insert("math-block", "数式ブロック ($$ ... $$)")?)
+        .item(&insert("math-inline", "インライン数式 ($ ... $)")?)
         .separator()
-        .item(&insert_code_block)
-        .item(&insert_mermaid)
+        .item(&insert("table", "表")?)
+        .item(&insert("code-block", "コードブロック")?)
+        .item(&insert("mermaid", "Mermaid図表")?)
         .item(&insert_image)
         .separator()
         .item(&insert_callout)
-        .item(&insert_two_column)
+        .item(&insert("two-column", "2カラムレイアウト")?)
+        .item(&insert("page-break", "改ページ（印刷・PDF）")?)
+        .build()?;
+
+    // 3.6. 書式 メニュー
+    let format_item = |id: &str, label: &str, accelerator: Option<&str>| {
+        let item = MenuItemBuilder::with_id(format!("format:{id}"), label);
+        match accelerator {
+            Some(keys) => item.accelerator(keys).build(app),
+            None => item.build(app),
+        }
+    };
+    let format_submenu = SubmenuBuilder::new(app, "書式")
+        .item(&format_item("bold", "太字", Some("CmdOrCtrl+Shift+B"))?)
+        .item(&format_item("italic", "斜体", Some("CmdOrCtrl+I"))?)
+        .item(&format_item("strike", "取り消し線", None)?)
+        .item(&format_item("code", "インラインコード", None)?)
+        .separator()
+        .item(&format_item("link", "リンク", Some("CmdOrCtrl+K"))?)
         .build()?;
 
     // 4. 表示 メニュー
@@ -1477,6 +1502,16 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
 
+    let zoom_in = MenuItemBuilder::with_id("view:zoom-in", "エディタの文字を大きく")
+        .accelerator("CmdOrCtrl+=")
+        .build(app)?;
+    let zoom_out = MenuItemBuilder::with_id("view:zoom-out", "エディタの文字を小さく")
+        .accelerator("CmdOrCtrl+-")
+        .build(app)?;
+    let zoom_reset = MenuItemBuilder::with_id("view:zoom-reset", "エディタの文字を標準に戻す")
+        .accelerator("CmdOrCtrl+0")
+        .build(app)?;
+
     let view_submenu = SubmenuBuilder::new(app, "表示")
         .item(&mode_doc)
         .item(&mode_slide)
@@ -1484,6 +1519,10 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
         .separator()
         .item(&toggle_sidebar)
         .item(&toggle_preview)
+        .separator()
+        .item(&zoom_in)
+        .item(&zoom_out)
+        .item(&zoom_reset)
         .separator()
         .item(&edit_theme)
         .item(&toggle_color_scheme)
@@ -1543,6 +1582,7 @@ fn build_app_menu(app: &AppHandle, recent_paths: &[String]) -> tauri::Result<Men
     root.item(&file_submenu)
         .item(&edit_submenu)
         .item(&insert_submenu)
+        .item(&format_submenu)
         .item(&view_submenu)
         .item(&help_submenu)
         .build()

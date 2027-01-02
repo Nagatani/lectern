@@ -73,7 +73,20 @@ import {
   type OutlineQuickJumpController,
 } from "./outline-and-sync";
 import {
+  applySnippet,
+  type InlineFormat,
+  insertBlockAfter,
+  isInCode,
+  linkFromPaste,
+  makeLink,
+  SNIPPETS,
+  tableFromPaste,
+  type TextEdit,
+  toggleInline,
+} from "./writing-tools";
+import {
   createSettingsController,
+  DEFAULT_EDITOR_SETTINGS,
   getColorSchemePreference,
   setColorSchemePreference,
   handleClipboardImagePaste,
@@ -3109,25 +3122,6 @@ function describePdfError(detail: string): string {
   return detail;
 }
 
-// ============================================================================
-// Quick Insert Snippets
-// ============================================================================
-
-const SNIPPETS: Record<string, string> = {
-  "slide-break": "\n\n---\n\n# 新しいスライドのタイトル\n\n- ポイント1\n- ポイント2\n",
-  "math-block":
-    "\n$$\n\\mathcal{L}(\\theta) = -\\frac{1}{N} \\sum_{i=1}^{N} \\left[ y_i \\log \\hat{y}_i + (1 - y_i) \\log(1 - \\hat{y}_i) \\right]\n$$\n",
-  "math-inline": "$f(x) = \\int_{-\\infty}^{\\infty} \\hat{f}(\\xi) e^{2\\pi i \\xi x} \\, d\\xi$",
-  "code-rust":
-    '\n```rust\nfn binary_search<T: Ord>(arr: &[T], target: &T) -> Option<usize> {\n    let (mut left, mut right) = (0, arr.len());\n    while left < right {\n        let mid = left + (right - left) / 2;\n        match arr[mid].cmp(target) {\n            std::cmp::Ordering::Equal => return Some(mid),\n            std::cmp::Ordering::Less => left = mid + 1,\n            std::cmp::Ordering::Greater => right = mid,\n        }\n    }\n    None\n}\n```\n',
-  mermaid:
-    "\n```mermaid\nflowchart LR\n    A[\"入力データ X\"] --> B[\"特徴量抽出 φ(X)\"]\n    B --> C{\"分類器 f(z)\"}\n    C -->|正例| D[\"クラス 1\"]\n    C -->|負例| E[\"クラス 0\"]\n```\n",
-  callout:
-    "\n> [!IMPORTANT]\n> **演習課題 1**: 上記のアルゴリズムの時間計算量 $O(\\log n)$ を漸化式を用いて証明せよ。\n",
-  "two-column":
-    '\n<div class="lecture-columns">\n<div>\n\n### 左カラム：理論・定義\n- 線形変換 $T: V \\to W$\n- 核 $\\ker(T)$ と像 $\\mathrm{Im}(T)$\n\n</div>\n<div>\n\n### 右カラム：具体例・応用\n- 次元定理: $\\dim V = \\dim \\ker(T) + \\dim \\mathrm{Im}(T)$\n- 主成分分析 (PCA) への応用\n\n</div>\n</div>\n',
-};
-
 // --- 編集履歴（元に戻す・やり直す） ---
 
 /** 履歴に記録済みの本文。次の変更との差分を取る基準になる */
@@ -3262,14 +3256,58 @@ async function gotoLineFlow(): Promise<void> {
   if (input) goToLine(Number(toHalfWidth(input)));
 }
 
+function applyTextEdit(edit: TextEdit | null): void {
+  if (edit) replaceEditorRangeWithUndo(edit.text, edit.start, edit.end, edit.selStart, edit.selEnd);
+}
+
 function insertSnippetAtCursor(snippetKey: string): void {
   const snippet = SNIPPETS[snippetKey];
-  if (!snippet) return;
-  if (snippetKey === "math-inline") {
-    insertRawTextAtCursor(snippet);
-    return;
+  if (snippet) applyTextEdit(applySnippet(elEditor.value, elEditor.selectionStart, elEditor.selectionEnd, snippet));
+}
+
+/** 画像などを、選択した文字を消さずにその後ろへ挿入する */
+function insertBlockAfterSelection(block: string): void {
+  applyTextEdit(insertBlockAfter(elEditor.value, elEditor.selectionStart, elEditor.selectionEnd, block));
+}
+
+function formatSelection(format: string): void {
+  const { value, selectionStart: start, selectionEnd: end } = elEditor;
+  if (format === "link") applyTextEdit(makeLink(value, start, end));
+  else applyTextEdit(toggleInline(value, start, end, format as InlineFormat));
+}
+
+/** 表と URL の貼り付けを Markdown に直す。対象でなければ false（標準の貼り付けに任せる） */
+function pasteAsMarkdown(ev: ClipboardEvent): boolean {
+  const plain = ev.clipboardData?.getData("text/plain") ?? "";
+  const { value, selectionStart: start, selectionEnd: end } = elEditor;
+  const link = linkFromPaste(value, start, end, plain);
+  if (link) {
+    ev.preventDefault();
+    applyTextEdit(link);
+    return true;
   }
-  insertBlockAtCursor(snippet);
+  const table = tableFromPaste(plain, ev.clipboardData?.getData("text/html") ?? "");
+  if (!table || start < frontmatterEnd(value) || isInCode(value, start)) return false;
+  ev.preventDefault();
+  // 先に元の文字を貼り付けておき、1 回の「元に戻す」で表にする前へ戻れるようにする
+  const raw = plain.replace(/\r\n?/g, "\n");
+  replaceEditorRangeWithUndo(raw, start, end);
+  const pastedEnd = start + raw.length;
+  replaceEditorRangeWithUndo(padBlockInsertion(elEditor.value, start, pastedEnd, table), start, pastedEnd);
+  setStatus("貼り付けた表を Markdown の表にしました（元に戻すと、元の文字に戻ります）");
+  return true;
+}
+
+const EDITOR_FONT_STEP_PX = 1;
+
+/** エディタの文字の大きさを変える。0 で標準に戻す */
+function zoomEditor(direction: 1 | -1 | 0): void {
+  if (!settingsController) return;
+  const current = settingsController.getSettings().fontSizePx;
+  const next = settingsController.updateSettings({
+    fontSizePx: direction === 0 ? DEFAULT_EDITOR_SETTINGS.fontSizePx : current + direction * EDITOR_FONT_STEP_PX,
+  });
+  setStatus(`エディタの文字の大きさ: ${next.fontSizePx}px`);
 }
 
 /** 前後の本文と混ざらないよう、空行を補って挿入する */
@@ -3396,6 +3434,7 @@ function bindEvents(): void {
   });
 
   elEditor.addEventListener("paste", (ev) => {
+    if (pasteAsMarkdown(ev)) return;
     const tabId = editorTabBar?.getActiveTab()?.id ?? null;
     const position = elEditor.selectionEnd;
     void handleClipboardImagePaste(ev, {
@@ -3613,19 +3652,6 @@ function bindEvents(): void {
     renderActivityLogs();
   });
 
-  // Quick bar chips
-  document.querySelectorAll<HTMLButtonElement>(".chip-btn[data-insert]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const key = btn.getAttribute("data-insert");
-      if (key) insertSnippetAtCursor(key);
-    });
-  });
-
-  const btnInsertImage = document.getElementById("btn-insert-image");
-  if (btnInsertImage) {
-    btnInsertImage.addEventListener("click", () => void insertImageFlow());
-  }
-
   document.getElementById("btn-quick-find")?.addEventListener("click", () => {
     findReplaceController?.openFind(false);
   });
@@ -3701,19 +3727,12 @@ async function insertImageFlow(): Promise<void> {
       currentFilePath: state.currentFilePath || null,
     });
     if (imagePath) {
-      insertBlockAtCursor(imageMarkdown(imagePath));
+      insertBlockAfterSelection(imageMarkdown(imagePath));
       setStatus(`画像を挿入しました: ${imagePath}`);
     }
   } catch (err) {
     reportError("画像を挿入できませんでした", err);
   }
-}
-
-function insertRawTextAtCursor(text: string): void {
-  const { value } = elEditor;
-  const { start, end } = insertionRange(value, elEditor.selectionStart, elEditor.selectionEnd);
-  const afterFrontmatter = start > 0 && start === frontmatterEnd(value) && !value.slice(0, start).endsWith("\n");
-  replaceEditorRangeWithUndo(`${afterFrontmatter ? "\n" : ""}${text}`, start, end);
 }
 
 function isImagePath(p: string): boolean {
@@ -3729,7 +3748,7 @@ async function handleDroppedPaths(paths: string[]): Promise<void> {
       const inside = baseDir && normalized.startsWith(baseDir + "/");
       return imageMarkdown(inside ? normalized.slice(baseDir.length + 1) : normalized);
     });
-    insertBlockAtCursor(tags.join("\n\n"));
+    insertBlockAfterSelection(tags.join("\n\n"));
     setStatus(`ドロップされた画像を挿入しました: ${images.length} 件`);
   }
 
@@ -4007,6 +4026,14 @@ function setupPaneLayoutAndResizers(): void {
         void createNewFileFlow();
       }
     }
+    if (isModKey(e) && !e.altKey) {
+      // 配列によって「+」の入力に Shift が要るかどうかが違うので、文字で判定する
+      const direction = ["+", "="].includes(e.key) ? 1 : e.key === "-" && !e.shiftKey ? -1 : e.key === "0" ? 0 : null;
+      if (direction !== null) {
+        e.preventDefault();
+        zoomEditor(direction);
+      }
+    }
   });
 
   new ResizeObserver(() => applyPaneWidths()).observe(elWorkspaceGrid);
@@ -4183,6 +4210,8 @@ async function setupNativeMenuListener(): Promise<void> {
       if (isModalOpen()) return;
       // ネイティブメニューの操作ではページ内クリックが起きず、ポップオーバーが自動で閉じないため
       if (exportMenu?.matches(":popover-open")) exportMenu.hidePopover();
+      if (action.startsWith("insert:")) return insertSnippetAtCursor(action.slice("insert:".length));
+      if (action.startsWith("format:")) return formatSelection(action.slice("format:".length));
       switch (action) {
         case "file:new":
           void createNewFileFlow();
@@ -4261,14 +4290,14 @@ async function setupNativeMenuListener(): Promise<void> {
         case "edit:insert-image":
           void insertImageFlow();
           break;
-        case "insert:slide-break":
-        case "insert:math-block":
-        case "insert:math-inline":
-        case "insert:code-rust":
-        case "insert:mermaid":
-        case "insert:callout":
-        case "insert:two-column":
-          insertSnippetAtCursor(action.slice("insert:".length));
+        case "view:zoom-in":
+          zoomEditor(1);
+          break;
+        case "view:zoom-out":
+          zoomEditor(-1);
+          break;
+        case "view:zoom-reset":
+          zoomEditor(0);
           break;
         case "view:mode-document":
           chooseRenderMode("document");

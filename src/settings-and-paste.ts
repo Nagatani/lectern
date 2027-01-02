@@ -7,7 +7,7 @@ import "./settings-and-paste.css";
 export const SETTINGS_STORAGE_KEY = "lectern-settings-v1";
 
 export interface EditorSettings {
-  /** Editor font size in pixels (11–22, default 13.5) */
+  /** Editor font size in pixels (11–32, default 13.5) */
   fontSizePx: number;
   /** Editor line height multiplier (1.3–2.2, default 1.6) */
   lineHeight: number;
@@ -95,7 +95,7 @@ export function sanitizeEditorSettings(raw: unknown): EditorSettings {
   const tabSize: 2 | 4 = rawTab === 4 ? 4 : 2;
 
   return {
-    fontSizePx: clampNumber(obj.fontSizePx, 11, 22, DEFAULT_EDITOR_SETTINGS.fontSizePx, 0.5),
+    fontSizePx: clampNumber(obj.fontSizePx, 11, 32, DEFAULT_EDITOR_SETTINGS.fontSizePx, 0.5),
     lineHeight: clampNumber(obj.lineHeight, 1.3, 2.2, DEFAULT_EDITOR_SETTINGS.lineHeight, 0.05),
     tabSize,
     wordWrap: typeof obj.wordWrap === "boolean" ? obj.wordWrap : DEFAULT_EDITOR_SETTINGS.wordWrap,
@@ -260,7 +260,7 @@ function buildSettingsDialogElement(): HTMLDialogElement {
               class="settings-range"
               type="range"
               min="11"
-              max="22"
+              max="32"
               step="0.5"
               value="13.5"
             />
