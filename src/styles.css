@@ -2692,3 +2692,34 @@ dialog:modal.handout-dialog {
 .line-numbers .line-number {
   overflow: hidden;
 }
+
+/* 開いている資料がないときの案内 */
+.preview-empty {
+  padding: 48px 24px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+.preview-empty[hidden] {
+  display: none;
+}
+
+.preview-empty:not([hidden]) + .preview-viewport {
+  display: none;
+}
+
+.preview-empty-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.preview-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 16px;
+}

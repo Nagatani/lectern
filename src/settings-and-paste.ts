@@ -7,7 +7,7 @@ import "./settings-and-paste.css";
 export const SETTINGS_STORAGE_KEY = "lectern-settings-v1";
 
 export interface EditorSettings {
-  /** Editor font size in pixels (11–22, default 13.5) */
+  /** Editor font size in pixels (11–32, default 13.5) */
   fontSizePx: number;
   /** Editor line height multiplier (1.3–2.2, default 1.6) */
   lineHeight: number;
@@ -25,6 +25,8 @@ export interface EditorSettings {
   fontFamily: EditorFontPreset;
   /** HTML / スライドショー HTML 出力時に Web 上の画像・フォントを取得して埋め込む (default false) */
   embedRemoteResources: boolean;
+  /** スライドショー HTML にスピーカーノートを含める (default true) */
+  includeSpeakerNotes: boolean;
 }
 
 /** Editor font presets. The same stack is applied to the textarea, its highlight layer and the gutter. */
@@ -78,6 +80,7 @@ export const DEFAULT_EDITOR_SETTINGS: Readonly<EditorSettings> = Object.freeze({
   syncScroll: true,
   fontFamily: "mono",
   embedRemoteResources: true,
+  includeSpeakerNotes: true,
 });
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number, step?: number): number {
@@ -95,7 +98,7 @@ export function sanitizeEditorSettings(raw: unknown): EditorSettings {
   const tabSize: 2 | 4 = rawTab === 4 ? 4 : 2;
 
   return {
-    fontSizePx: clampNumber(obj.fontSizePx, 11, 22, DEFAULT_EDITOR_SETTINGS.fontSizePx, 0.5),
+    fontSizePx: clampNumber(obj.fontSizePx, 11, 32, DEFAULT_EDITOR_SETTINGS.fontSizePx, 0.5),
     lineHeight: clampNumber(obj.lineHeight, 1.3, 2.2, DEFAULT_EDITOR_SETTINGS.lineHeight, 0.05),
     tabSize,
     wordWrap: typeof obj.wordWrap === "boolean" ? obj.wordWrap : DEFAULT_EDITOR_SETTINGS.wordWrap,
@@ -114,6 +117,10 @@ export function sanitizeEditorSettings(raw: unknown): EditorSettings {
       typeof obj.embedRemoteResources === "boolean"
         ? obj.embedRemoteResources
         : DEFAULT_EDITOR_SETTINGS.embedRemoteResources,
+    includeSpeakerNotes:
+      typeof obj.includeSpeakerNotes === "boolean"
+        ? obj.includeSpeakerNotes
+        : DEFAULT_EDITOR_SETTINGS.includeSpeakerNotes,
   };
 }
 
@@ -260,7 +267,7 @@ function buildSettingsDialogElement(): HTMLDialogElement {
               class="settings-range"
               type="range"
               min="11"
-              max="22"
+              max="32"
               step="0.5"
               value="13.5"
             />
@@ -355,6 +362,16 @@ function buildSettingsDialogElement(): HTMLDialogElement {
               <input id="setting-embed-remote" type="checkbox" />
             </label>
           </div>
+
+          <div class="settings-row">
+            <div class="settings-label-group">
+              <label for="setting-include-notes" class="settings-label">スライドショー HTML にスピーカーノートを含める</label>
+              <span class="settings-hint">受講者に配るときはオフにしてください（「▶ 発表」では常に使えます。通常の HTML には含まれません）</span>
+            </div>
+            <label class="settings-switch">
+              <input id="setting-include-notes" type="checkbox" checked />
+            </label>
+          </div>
         </section>
       </div>
 
@@ -387,6 +404,7 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
   const selectAutoSaveDelay = dialog.querySelector<HTMLSelectElement>("#setting-autosave-delay")!;
   const inputSyncScroll = dialog.querySelector<HTMLInputElement>("#setting-sync-scroll")!;
   const inputEmbedRemote = dialog.querySelector<HTMLInputElement>("#setting-embed-remote")!;
+  const inputIncludeNotes = dialog.querySelector<HTMLInputElement>("#setting-include-notes")!;
   const btnReset = dialog.querySelector<HTMLButtonElement>("#btn-settings-reset")!;
   const selectFontFamily = dialog.querySelector<HTMLSelectElement>("#setting-font-family")!;
   const schemeButtons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("[data-color-scheme]"));
@@ -450,6 +468,7 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
 
     inputSyncScroll.checked = current.syncScroll;
     inputEmbedRemote.checked = current.embedRemoteResources;
+    inputIncludeNotes.checked = current.includeSpeakerNotes;
     selectFontFamily.value = current.fontFamily;
 
     const scheme = getColorSchemePreference();
@@ -505,6 +524,10 @@ export function createSettingsController(deps: SettingsControllerDeps = {}): Set
 
   inputEmbedRemote.addEventListener("change", () => {
     commit({ ...current, embedRemoteResources: inputEmbedRemote.checked });
+  });
+
+  inputIncludeNotes.addEventListener("change", () => {
+    commit({ ...current, includeSpeakerNotes: inputIncludeNotes.checked });
   });
 
   selectFontFamily.addEventListener("change", () => {

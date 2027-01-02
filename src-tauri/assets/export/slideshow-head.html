@@ -67,6 +67,16 @@
       }
     }
 
+    /* 全画面では縁をなくし、操作が止まったらカーソルも隠す */
+    body.mode-slideshow.is-fullscreen:not(.is-overview) .lecture-slide {
+      border-radius: 0 !important;
+      box-shadow: none !important;
+    }
+    body.mode-slideshow.hud-hidden,
+    body.mode-slideshow.hud-hidden * {
+      cursor: none !important;
+    }
+
     /* Clean Edge Hover Navigation Zones (never interfere with slide text selection, links, or checkboxes) */
     .slideshow-edge-nav {
       position: fixed;
@@ -90,6 +100,9 @@
     /* スクロールするスライドでは、右端のスクロールバーに重ねない */
     body.has-tall-slide .slideshow-edge-nav {
       width: clamp(12px, var(--slide-side-margin, 52px), 52px);
+    }
+    body.is-fullscreen.has-tall-slide .slideshow-edge-nav {
+      width: clamp(0px, var(--slide-side-margin, 52px), 52px);
     }
     .slideshow-edge-nav span {
       flex-shrink: 0;
@@ -633,7 +646,6 @@
     body.mode-slideshow.is-presenter-mode .slideshow-hud,
     body.mode-slideshow.is-presenter-mode .slideshow-edge-nav,
     body.mode-slideshow.is-presenter-mode .slideshow-notes-drawer,
-    body.mode-slideshow.is-presenter-mode .slideshow-toc-menu,
     body.mode-slideshow.is-presenter-mode .slideshow-progress {
       display: none !important;
     }
@@ -833,6 +845,29 @@
       box-shadow: none !important;
       pointer-events: none;
     }
+    .presenter-notes-size {
+      display: inline-flex;
+      gap: 4px;
+    }
+    .presenter-notes-size .presenter-btn {
+      padding: 2px 8px;
+    }
+    .presenter-btn.is-blanking,
+    .presenter-btn.is-blanking:hover {
+      background: #b91c1c;
+      border-color: #f87171;
+      color: #ffffff;
+    }
+    .slideshow-blank {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483000;
+      background: #000000;
+      cursor: none;
+    }
+    .slideshow-blank[hidden] {
+      display: none;
+    }
     .presenter-last-slide-msg {
       color: #94a3b8;
       font-size: 16px;
@@ -844,7 +879,7 @@
       min-height: 0;
       overflow-y: auto;
       padding: 16px 18px;
-      font-size: 18px;
+      font-size: var(--presenter-notes-size, 18px);
       line-height: 1.75;
       color: #f8fafc;
       white-space: pre-wrap;
@@ -909,6 +944,7 @@
       .slideshow-help-overlay,
       .slideshow-more,
       .slideshow-message,
+      .slideshow-blank,
       .presenter-dashboard {
         display: none !important;
       }

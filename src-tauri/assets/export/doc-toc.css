@@ -120,6 +120,26 @@
           background: var(--doc-toc-hover-bg);
           color: var(--doc-toc-hover-text);
         }
+        .doc-toc-item[aria-current] {
+          background: var(--doc-toc-hover-bg);
+          color: var(--doc-toc-hover-text);
+          box-shadow: inset 3px 0 0 var(--doc-toc-accent);
+        }
+        /* 狭い画面では、本文の見出しに重ならない右下に置く */
+        @media screen and (max-width: 640px) {
+          .doc-toc-toggle {
+            top: auto;
+            right: 14px;
+            bottom: 14px;
+          }
+          .doc-toc-drawer {
+            top: auto;
+            right: 14px;
+            bottom: 62px;
+            width: calc(100vw - 28px);
+            max-height: calc(100vh - 100px);
+          }
+        }
         .doc-toc-item.doc-toc-h1 {
           font-weight: 700;
           color: var(--doc-toc-text-h1);

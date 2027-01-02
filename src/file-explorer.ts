@@ -48,6 +48,9 @@ export interface FileExplorerDeps {
   /** Export every Markdown file in a folder (opens the batch export dialog) */
   onBatchExport?: (dirPath: string) => void;
 
+  /** A file the editor cannot open was clicked */
+  onUnsupportedFile?: (entry: ExplorerFileEntry) => void;
+
   /** Optional status/activity log callback */
   onStatus?: (message: string) => void;
   /** Reports a failure the user would otherwise miss */
@@ -708,7 +711,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
             await writeClipboard(entry.path);
             reportStatus(`パスをコピーしました: ${entry.path}`);
           } catch (err) {
-            reportStatus(`コピー失敗: ${String(err)}`);
+            deps.onError?.("パスをコピーできませんでした", err);
           }
         },
       },
@@ -721,7 +724,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
             await writeClipboard(rel);
             reportStatus(`相対パスをコピーしました: ${rel}`);
           } catch (err) {
-            reportStatus(`コピー失敗: ${String(err)}`);
+            deps.onError?.("パスをコピーできませんでした", err);
           }
         },
       },
@@ -772,7 +775,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
             await writeClipboard(root);
             reportStatus(`パスをコピーしました: ${root}`);
           } catch (err) {
-            reportStatus(`コピー失敗: ${String(err)}`);
+            deps.onError?.("パスをコピーできませんでした", err);
           }
         },
       },
@@ -1218,7 +1221,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
         renderTree();
       } catch (err) {
         expandedDirs.delete(dirPath);
-        reportStatus(`サブフォルダ読み込みエラー: ${String(err)}`);
+        deps.onError?.("サブフォルダを読み込めませんでした", err);
         renderTree();
       }
     }
@@ -1439,9 +1442,7 @@ export function createFileExplorer(deps: FileExplorerDeps): FileExplorerControll
           if (entry.can_open) {
             void deps.onOpenFile(entry.path, entry.name);
           } else {
-            reportStatus(
-              `「${entry.name}」(${extLabel}) はMarkdownエディタでは開けません（↗ または右クリックでFinder / エクスプローラー表示できます）`
-            );
+            deps.onUnsupportedFile?.(entry);
           }
         });
 

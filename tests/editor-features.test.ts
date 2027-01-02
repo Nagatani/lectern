@@ -70,6 +70,45 @@ describe("editor-features: indentOrOutdentSelection", () => {
   });
 });
 
+describe("editor-features: list nesting", () => {
+  const tab = (value: string, at: number, outdent = false, width = 2) => {
+    const { editor, replaceRange } = createMockEditor(value, at);
+    indentOrOutdentSelection(editor, outdent, replaceRange, width);
+    return { value: editor.value, cursor: editor.selectionStart };
+  };
+
+  it("nests an item wherever the cursor is, and lifts it back", () => {
+    assert.deepEqual(tab("- a\n- ", 6), { value: "- a\n  - ", cursor: 8 });
+    assert.equal(tab("- a\n- text", 9).value, "- a\n  - text");
+    assert.deepEqual(tab("- a\n  - ", 8, true), { value: "- a\n- ", cursor: 6 });
+    assert.equal(tab("- a", 3, true).value, "- a");
+  });
+
+  it("indents children of numbered items far enough and renumbers", () => {
+    assert.equal(tab("1. a\n2. ", 8).value, "1. a\n   1. ");
+    assert.equal(tab("1. a\n   1. b\n2. ", 16).value, "1. a\n   1. b\n   2. ");
+    assert.equal(tab("1. a\n   1. b\n   2. c", 22, true).value, "1. a\n   1. b\n2. c");
+    assert.equal(tab("10. a\n- b", 9).value, "10. a\n    - b");
+  });
+
+  it("honors a wider tab size and lists inside quotes", () => {
+    assert.equal(tab("- a\n- b", 7, false, 4).value, "- a\n    - b");
+    assert.equal(tab("> - a\n> - b", 11).value, "> - a\n>   - b");
+  });
+
+  it("leaves code alone", () => {
+    assert.equal(tab("```\n- a\n- b\n```", 10).value, "```\n- a\n-   b\n```");
+  });
+
+  it("lifts an empty nested item on Enter, then ends the list", () => {
+    const { editor, replaceRange } = createMockEditor("- a\n  - b\n  - ", 14);
+    assert.equal(handleSmartEnter(editor, replaceRange), true);
+    assert.equal(editor.value, "- a\n  - b\n- ");
+    assert.equal(handleSmartEnter(editor, replaceRange), true);
+    assert.equal(editor.value, "- a\n  - b\n");
+  });
+});
+
 describe("editor-features: handleSmartEnter", () => {
   it("returns false when text is selected", () => {
     const { editor, replaceRange } = createMockEditor("- item", 2, 6);

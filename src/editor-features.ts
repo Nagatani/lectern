@@ -10,6 +10,7 @@
  * Every text mutation delegates to `replaceRange`, which records it in the document's undo history.
  */
 
+import { scanLineKinds } from "./block-scan.ts";
 import type { EditorMarksController } from "./editor-marks";
 
 export type ReplaceRangeFn = (
@@ -20,13 +21,89 @@ export type ReplaceRangeFn = (
   nextSelEnd?: number
 ) => void;
 
-function getLineBounds(value: string, start: number, end: number): { blockStart: number; blockEnd: number } {
+export function lineBounds(value: string, start: number, end: number): { blockStart: number; blockEnd: number } {
   const blockStart = start === 0 ? 0 : value.lastIndexOf("\n", start - 1) + 1;
   // If selection ends right at the start of a new line (after a newline), don't include that extra line
   const effectiveEnd = end > start && value[end - 1] === "\n" ? end - 1 : end;
   const nextNewline = value.indexOf("\n", effectiveEnd);
   const blockEnd = nextNewline === -1 ? value.length : nextNewline;
   return { blockStart, blockEnd };
+}
+
+interface ListLine {
+  /** 引用の記号（`> ` など）。なければ空文字 */
+  quote: string;
+  indent: number;
+  /** `-` や `1.` と、その後ろの空白 */
+  marker: string;
+}
+
+function parseListLine(line: string): ListLine | null {
+  const m = /^((?: {0,3}>)+ ?|)( *)((?:[-*+]|\d{1,9}[.)])[ \t]+)/.exec(line);
+  return m && { quote: m[1], indent: m[2].length, marker: m[3] };
+}
+
+/** 子の項目とみなされるために必要な字下げの幅（`1. ` なら 3 文字） */
+function childIndent(item: ListLine, indentWidth: number): number {
+  const marker = item.marker.trimEnd().length;
+  const gap = item.marker.length - marker;
+  return item.indent + Math.max(marker + (gap > 4 ? 1 : gap), indentWidth);
+}
+
+/** `index` より上で、`accept` を満たす最も近いリストの項目。リストの外に出たら null */
+function listItemAbove(lines: string[], index: number, accept: (item: ListLine) => boolean): ListLine | null {
+  const quote = parseListLine(lines[index])?.quote ?? "";
+  for (let i = index - 1; i >= 0; i--) {
+    const item = parseListLine(lines[i]);
+    if (item) {
+      if (item.quote.trimEnd() !== quote.trimEnd()) return null;
+      if (accept(item)) return item;
+    } else if (/^[^\s>]/.test(lines[i]) && !lines[i - 1]?.trim()) {
+      // 空行の後に字下げなしの段落がある: 別のリスト
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * リストの項目の段を変える。番号付きの項目は、移った先の段に合わせて番号を振り直す。
+ * リストの行でなければ false
+ */
+function shiftListItem(editor: HTMLTextAreaElement, outdent: boolean, replaceRange: ReplaceRangeFn, indentWidth: number): boolean {
+  const { value, selectionStart: cursor } = editor;
+  const { blockStart, blockEnd } = lineBounds(value, cursor, cursor);
+  const line = value.slice(blockStart, blockEnd);
+  const item = parseListLine(line);
+  if (!item) return false;
+  const lines = value.split("\n");
+  const index = value.slice(0, blockStart).split("\n").length - 1;
+  const from = frontmatterEnd(value);
+  const firstLine = value.slice(0, from).split("\n").length - 1;
+  if (blockStart < from || scanLineKinds(lines.slice(firstLine))[index - firstLine] === "code") return false;
+
+  let indent: number;
+  if (outdent) {
+    if (item.indent === 0) return true;
+    indent = listItemAbove(lines, index, (i) => i.indent < item.indent)?.indent ?? Math.max(0, item.indent - indentWidth);
+  } else {
+    const parent = listItemAbove(lines, index, (i) => i.indent <= item.indent);
+    indent = parent ? childIndent(parent, indentWidth) : 0;
+    if (indent <= item.indent) indent = item.indent + indentWidth;
+  }
+
+  let marker = item.marker;
+  const ordered = /^\d+([.)]\s+)$/.exec(marker);
+  if (ordered) {
+    const sibling = listItemAbove(lines, index, (i) => i.indent <= indent);
+    const number = sibling?.indent === indent ? /^\d+/.exec(sibling.marker)?.[0] : undefined;
+    marker = `${number ? Number(number) + 1 : 1}${ordered[1]}`;
+  }
+  const head = item.quote.length + item.indent + item.marker.length;
+  const nextHead = `${item.quote}${" ".repeat(indent)}${marker}`;
+  const nextCursor = blockStart + Math.max(0, cursor - blockStart + nextHead.length - head);
+  replaceRange(nextHead, blockStart, blockStart + head, nextCursor, nextCursor);
+  return true;
 }
 
 /**
@@ -44,6 +121,8 @@ export function indentOrOutdentSelection(
   const end = editor.selectionEnd;
   const selected = value.slice(start, end);
 
+  if (start === end && shiftListItem(editor, outdent, replaceRange, indentWidth)) return;
+
   // Simple single-cursor Tab -> insert one indent
   if (!outdent && start === end) {
     replaceRange(INDENT, start, end, start + INDENT.length, start + INDENT.length);
@@ -51,7 +130,7 @@ export function indentOrOutdentSelection(
   }
 
   // Multi-line Tab or any Shift+Tab -> indent/outdent all touched lines
-  const { blockStart, blockEnd } = getLineBounds(value, start, end);
+  const { blockStart, blockEnd } = lineBounds(value, start, end);
   const block = value.slice(blockStart, blockEnd);
   const lines = block.split("\n");
 
@@ -126,17 +205,26 @@ export function handleSmartEnter(
     return true;
   };
   const isEmpty = (rest: string): boolean => rest.trim() === "" && !hasTextAfter;
+  /** 空の項目では、入れ子なら 1 段上げ、そうでなければリストを終える */
+  const leaveItem = (): true => {
+    const lines = value.slice(0, start).split("\n");
+    const indent = parseListLine(beforeCursor)?.indent ?? 0;
+    const nested = indent > 0 && listItemAbove(lines, lines.length - 1, (i) => i.indent < indent) !== null;
+    if (nested) shiftListItem(editor, true, replaceRange, 2);
+    else clearFrom(quote.length);
+    return true;
+  };
 
   const task = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*)$/.exec(body);
-  if (task) return isEmpty(task[2]) ? clearFrom(quote.length) : continueWith(task[1].replace(/\[[xX]\]/, "[ ]"));
+  if (task) return isEmpty(task[2]) ? leaveItem() : continueWith(task[1].replace(/\[[xX]\]/, "[ ]"));
 
   const bullet = /^(\s*[-*+]\s+)(.*)$/.exec(body);
-  if (bullet) return isEmpty(bullet[2]) ? clearFrom(quote.length) : continueWith(bullet[1]);
+  if (bullet) return isEmpty(bullet[2]) ? leaveItem() : continueWith(bullet[1]);
 
   const ordered = /^(\s*)(\d+)([.)]\s+)(.*)$/.exec(body);
   if (ordered) {
     const [, indent, number, mark, rest] = ordered;
-    return isEmpty(rest) ? clearFrom(quote.length) : continueWith(`${indent}${parseInt(number, 10) + 1}${mark}`);
+    return isEmpty(rest) ? leaveItem() : continueWith(`${indent}${parseInt(number, 10) + 1}${mark}`);
   }
 
   if (quote) return isEmpty(body) ? clearFrom(0) : continueWith("");
@@ -156,7 +244,7 @@ export function duplicateSelectedLines(
   const value = editor.value;
   const start = editor.selectionStart;
   const end = editor.selectionEnd;
-  const { blockStart, blockEnd } = getLineBounds(value, start, end);
+  const { blockStart, blockEnd } = lineBounds(value, start, end);
   const block = value.slice(blockStart, blockEnd);
   const insertion = `\n${block}`;
   const shift = block.length + 1;
@@ -173,7 +261,7 @@ export function deleteSelectedLines(
   const value = editor.value;
   const start = editor.selectionStart;
   const end = editor.selectionEnd;
-  const { blockStart, blockEnd } = getLineBounds(value, start, end);
+  const { blockStart, blockEnd } = lineBounds(value, start, end);
 
   let delStart = blockStart;
   let delEnd = blockEnd;
@@ -197,7 +285,7 @@ export function moveSelectedLines(
   const value = editor.value;
   const start = editor.selectionStart;
   const end = editor.selectionEnd;
-  const { blockStart, blockEnd } = getLineBounds(value, start, end);
+  const { blockStart, blockEnd } = lineBounds(value, start, end);
   const block = value.slice(blockStart, blockEnd);
 
   if (direction === -1) {
